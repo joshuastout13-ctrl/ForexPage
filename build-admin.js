@@ -207,7 +207,6 @@ const htmlBody = `
             <div id="viewActions" class="right">
               <input id="searchBar" placeholder="Search..." style="max-width:200px" />
               <button id="addEntityBtn">+ Add New</button>
-              <button id="recalcAllBtn" class="secondary" style="background:rgba(79,140,255,.12);border-color:rgba(79,140,255,.2)">Recalculate ALL Investors</button>
               <button id="pullMyfxbookBtn" class="secondary hidden" style="background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.2);color:#4ade80;">Pull Live Data</button>
               <button id="importBtn" class="secondary hidden">Bulk Import</button>
             </div>
@@ -1851,17 +1850,6 @@ let state = {
 
         await api.request(endpoint, { method, body: JSON.stringify(body) });
 
-        if (tab === 'returns') {
-          try {
-            await api.request('/api/admin/historical-data/recalculate-all', {
-              method: 'POST',
-              body: JSON.stringify({ year: body.year })
-            });
-          } catch (recalcErr) {
-            console.error('Auto-recalculate after returns update failed:', recalcErr);
-          }
-        }
-
         showToast('Saved successfully!');
         document.getElementById('entityModal').classList.add('hidden');
         await loadTab(tab);
@@ -1971,20 +1959,6 @@ let state = {
         alert('Failed committing live metrics: ' + err.message);
       } finally {
         btn.disabled = false; btn.textContent = 'Accept & Save';
-      }
-    });
-
-    document.getElementById('recalcAllBtn')?.addEventListener('click', async () => {
-      const btn = document.getElementById('recalcAllBtn');
-      btn.disabled = true; btn.textContent = 'Recalculating...';
-      try {
-        await api.request('/api/admin/historical-data/recalculate-all', { method: 'POST' });
-        await loadTab(state.tab);
-        showToast('All investor balances recalculated successfully!');
-      } catch(e) {
-        alert('Recalculation failed: ' + e.message);
-      } finally {
-        btn.disabled = false; btn.textContent = 'Recalculate ALL Investors';
       }
     });
 
