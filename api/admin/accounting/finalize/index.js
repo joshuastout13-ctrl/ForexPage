@@ -3,7 +3,7 @@ import Decimal from "decimal.js";
 import { verifyAdminSession } from "../../../../lib/adminAuth.js";
 import { supabase } from "../../../../lib/supabase.js";
 import { calculateAccountingPeriod } from "../../../../lib/accounting-period-engine.js";
-import { isDepositExcluded, isDrawFulfillmentWithdrawal } from "../../../../lib/accounting-engine.js";
+import { isDepositExcluded, resolvePeriodDrawFulfillmentWithdrawal } from "../../../../lib/accounting-engine.js";
 import { loadAccountingData } from "../../../../lib/paginated-read.js";
 import { evaluateMonthState, MonthState } from "../../../../lib/month-state.js";
 
@@ -111,7 +111,7 @@ function computePeriodCashflows(idSet, year, month, deposits, withdrawals) {
     if (idSet.has(wdInv)) {
       const amt = new Decimal(w.amount || 0);
       wdsDec = wdsDec.add(amt);
-      if (isDrawFulfillmentWithdrawal(w)) {
+      if (resolvePeriodDrawFulfillmentWithdrawal(w, { year, month }).isDrawFulfillment) {
         drawFulfillmentDec = drawFulfillmentDec.add(amt);
       }
     }
@@ -586,6 +586,7 @@ async function executeLiveFinalizationWrites({
       finalized_at: nowIso,
       gross_return_pct: currentRun.fundReturnPct,
       calculation_version: ACCOUNTING_ENGINE_VERSION,
+      draw_treatments: currentRun.drawTreatments || [],
       accounting_period_id: accountingPeriodId,
       history_records_written: plan.historyRowsToUpdate.length + plan.historyRowsToCreate.length,
       earnings_records_written: commissionInserts.length,
@@ -786,6 +787,7 @@ export async function executePeriodFinalizationWorkflow({
         status: currentRun.returnStatus,
         capturedAt: currentRun.returnCapturedAt
       },
+      drawTreatments: currentRun.drawTreatments || [],
       controlEquations: {
         grossEligibleCapital: grossCap,
         totalGrossFundResult: grossResult,
