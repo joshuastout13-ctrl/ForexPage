@@ -1,4 +1,6 @@
 import { supabase } from "../../lib/supabase.js";
+import { CONFIG } from "../../lib/config.js";
+import { fetchMyfxbookMonthlyAnalysisReturn } from "../../lib/myfxbook.js";
 import { loadAccountingData } from "../../lib/paginated-read.js";
 import { verifyAdminSession } from "../../lib/adminAuth.js";
 import { getFundAccountingDate, evaluateMonthState, MonthState } from "../../lib/month-state.js";
@@ -39,6 +41,7 @@ export default async function handler(req, res, deps = {}) {
 
   const accountingDataLoader = deps.loadAccountingData || loadAccountingData;
   const alertDispatcher = deps.dispatchAdministratorAlert || dispatchAdministratorAlert;
+  const monthlyAnalysisFetcher = deps.fetchMonthlyAnalysisReturn || fetchMyfxbookMonthlyAnalysisReturn;
 
   try {
     // Dependency-injected simulation clock only; ignore HTTP query/body overrides.
@@ -117,6 +120,76 @@ export default async function handler(req, res, deps = {}) {
     const freezeEnabled = process.env.ACCOUNTING_RETURN_FREEZE_ENABLED === "true";
     const isReturnLocked = retRow.locked === true || String(retRow.locked).toLowerCase() === "true";
 
+    // 2B. Verify against Myfxbook Monthly Analysis (never substitute overview scraper 0%)
+    const shouldVerifyMonthlyAnalysis =
+      Boolean(deps.fetchMonthlyAnalysisReturn) ||
+      Boolean(CONFIG.scrapedotdoToken) ||
+      (autoCloseEnabled && finalizationEnabled);
+
+    let monthlyAnalysisVerification = { checked: false, reason: "OFFLINE_NO_SCRAPER_TOKEN" };
+
+    if (shouldVerifyMonthlyAnalysis) {
+      const ma = await monthlyAnalysisFetcher({ year: targetYear, month: targetMonth });
+      if (!ma || ma.available !== true || ma.grossReturnPct === null || ma.grossReturnPct === undefined || !Number.isFinite(Number(ma.grossReturnPct))) {
+        await alertDispatcher({
+          severity: "P0",
+          subject: `[4XTRACK] Month-End Close Blocked: Monthly Analysis Unavailable (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
+          body: `Myfxbook Monthly Analysis return could not be verified for ${targetYear}-${String(targetMonth).padStart(2, "0")} (${ma?.reason || "UNAVAILABLE"}). Month left pending with zero database writes.`
+        }).catch(() => {});
+
+        return res.status(422).json({
+          success: false,
+          error: "MONTHLY_ANALYSIS_UNAVAILABLE",
+          reason: ma?.reason || "UNAVAILABLE",
+          targetYear,
+          targetMonth
+        });
+      }
+
+      if (ma.capturedAt && evaluateMonthState(targetYear, targetMonth, ma.capturedAt) !== MonthState.HISTORICAL_SETTLED) {
+        await alertDispatcher({
+          severity: "P0",
+          subject: `[4XTRACK] Month-End Close Blocked: Stale Monthly Analysis (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
+          body: `Monthly Analysis capture timestamp (${ma.capturedAt}) precedes period settlement in America/Los_Angeles. Month left pending with zero database writes.`
+        }).catch(() => {});
+
+        return res.status(422).json({
+          success: false,
+          error: "MONTHLY_ANALYSIS_STALE",
+          capturedAt: ma.capturedAt,
+          targetYear,
+          targetMonth
+        });
+      }
+
+      const storedPct = Number(retRow.gross_return_pct);
+      const sourcePct = Number(ma.grossReturnPct);
+      if (Math.abs(storedPct - sourcePct) > 0.005) {
+        await alertDispatcher({
+          severity: "P0",
+          subject: `[4XTRACK] Month-End Close Blocked: Monthly Return Conflict (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
+          body: `Stored monthly_returns (${storedPct}%) conflicts with Myfxbook Monthly Analysis (${sourcePct}%). Stored row preserved; no database writes were made.`
+        }).catch(() => {});
+
+        return res.status(409).json({
+          success: false,
+          error: "MONTHLY_RETURN_SOURCE_CONFLICT",
+          storedGrossReturnPct: storedPct,
+          monthlyAnalysisGrossReturnPct: sourcePct,
+          targetYear,
+          targetMonth
+        });
+      }
+
+      monthlyAnalysisVerification = {
+        checked: true,
+        source: ma.source || "MYFXBOOK_MONTHLY_ANALYSIS",
+        grossReturnPct: sourcePct,
+        rawLabel: ma.rawLabel || null,
+        capturedAt: ma.capturedAt || null
+      };
+    }
+
     // 3. Always run in-memory dry-run validation first to verify zero flags & get authoritative inputHash
     const previewOutcome = await executePeriodFinalizationWorkflow({
       db,
@@ -154,17 +227,18 @@ export default async function handler(req, res, deps = {}) {
         mode: "SHADOW_PREVIEW_ONLY",
         targetYear,
         targetMonth,
+        monthlyAnalysisVerification,
         ...previewOutcome.payload
       });
     }
 
     // 4. Freeze verified Myfxbook return if not yet locked
     if (!isReturnLocked) {
-      if (!freezeEnabled || !isQualifiedMyfxbookSource(retRow.source)) {
+      if (!freezeEnabled || !isQualifiedMyfxbookSource(retRow.source) || !monthlyAnalysisVerification.checked) {
         await alertDispatcher({
           severity: "P0",
           subject: `[4XTRACK] Month-End Close Blocked: Unfrozen/Unverified Return (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
-          body: `Monthly return is unlocked and either return freeze is disabled or source "${retRow.source || ""}" is not a verified Myfxbook feed.`
+          body: `Monthly return is unlocked and either return freeze is disabled or source "${retRow.source || ""}" is not verified against Myfxbook Monthly Analysis.`
         }).catch(() => {});
 
         return res.status(422).json({
@@ -176,13 +250,14 @@ export default async function handler(req, res, deps = {}) {
         });
       }
 
+      const verifiedTimestamp = monthlyAnalysisVerification.capturedAt || new Date().toISOString();
       const { error: freezeErr } = await db
         .from("monthly_returns")
         .update({
           locked: true,
           source: "MYFXBOOK_COMPLETED_MONTH",
-          last_updated: new Date().toISOString(),
-          notes: `Auto-frozen by month-end cron at ${new Date().toISOString()}`
+          last_updated: verifiedTimestamp,
+          notes: `Auto-frozen by month-end cron after Monthly Analysis verification (${monthlyAnalysisVerification.grossReturnPct}%) at ${verifiedTimestamp}`
         })
         .eq("year", targetYear)
         .eq("month_number", targetMonth);
