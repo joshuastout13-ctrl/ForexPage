@@ -39,9 +39,14 @@ function buildMonthlyAnalysisHtml({
         <table><tr><td>This Month</td><td><span>${overviewMonthPct}</span></td></tr></table>
         <div id="monthlyAnalyticsContainerDiv">
           <div id="monthlyChartPortlet">
-            <ul id="monthlyChartTabs">
-              <li class="${activeYear === 2025 ? "active" : ""}"><a href="#" value="2025" name="yearTab">2025</a></li>
-              <li class="${activeYear === 2026 ? "active" : ""}"><a href="#" value="2026" name="yearTab">2026</a></li>
+            <ul id="monthlyChartTabs" class="nav nav-tabs ready">
+              <li class="dropdown pull-right tabdrop active"><a class="dropdown-toggle" data-toggle="dropdown" href="#"><i class="fa fa-angle-down"></i></a>
+                <ul class="dropdown-menu">
+                  <li class="bold disabled"><a class="disabled">Monthly Analytics</a></li>
+                  <li class="${activeYear === 2025 ? "active" : ""}"><a href="#" value="2025" name="yearTab">2025</a></li>
+                  <li class="${activeYear === 2026 ? "active" : ""}"><a href="#" value="2026" name="yearTab">2026</a></li>
+                </ul>
+              </li>
             </ul>
             <input type="radio" id="showChangeCheck" name="monthlyMetric" ${checkedAttr} />
             <div id="monthlyCont">
