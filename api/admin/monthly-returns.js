@@ -1,5 +1,5 @@
 import { verifyAdminSession } from "../../lib/adminAuth.js";
-import { supabase } from "../../lib/supabase.js";
+import { supabase, paginatedRead } from "../../lib/supabase.js";
 import { assertPeriodUnlocked, isPeriodLockedError } from "../../lib/period-lock-guard.js";
 
 const MONTH_MAP = {
@@ -13,8 +13,12 @@ export default async function handler(req, res) {
 
   if (req.method === "GET") {
     try {
-      const { data, error } = await supabase.from("monthly_returns").select("*").order("year", { ascending: false }).order("month_number", { ascending: false });
-      if (error) throw error;
+      const data = await paginatedRead("monthly_returns", {
+        orderBy: [
+          { column: "year", ascending: false },
+          { column: "month_number", ascending: false }
+        ]
+      });
       return res.status(200).json({ monthlyReturns: data });
     } catch (err) {
       return res.status(500).json({ error: err.message });

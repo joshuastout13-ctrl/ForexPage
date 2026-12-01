@@ -48,3 +48,4 @@ jobs:
           node "$REPO_ROOT/tests/test_cashflows_review_pagination.mjs"
           node "$REPO_ROOT/tests/test_admin_investor_update_atomicity.mjs"
           node "$REPO_ROOT/tests/test_admin_investor_delete_atomicity.mjs"
+          node "$REPO_ROOT/tests/test_phase4b_admin_read_pagination.mjs"

@@ -1,9 +1,9 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
-import { supabase } from "../../../lib/supabase.js";
+import { supabase, paginatedRead } from "../../../lib/supabase.js";
 import { validateCommissionShareMutation } from "../../../lib/commission-share-validation.js";
 
 export default async function handler(req, res, deps = {}) {
-  const db = deps.supabase || supabase;
+  const db = Object.prototype.hasOwnProperty.call(deps, "supabase") ? deps.supabase : supabase;
   try {
     const session = verifyAdminSession(req);
     if (!session) {
@@ -11,10 +11,16 @@ export default async function handler(req, res, deps = {}) {
     }
 
     if (req.method === "GET") {
-      const [{ data: sharesData }, { data: rulesData }, { data: investorsData }] = await Promise.all([
-        db.from("commission_shares").select("*"),
-        db.from("commission_rules").select("*"),
-        db.from("investors").select("id, portal_username, first_name, last_name, email")
+      if (!db) {
+        throw new Error("Supabase client not initialized");
+      }
+      const [sharesData, rulesData, investorsData] = await Promise.all([
+        paginatedRead("commission_shares", { client: db }),
+        paginatedRead("commission_rules", { client: db }),
+        paginatedRead("investors", {
+          select: "id, portal_username, first_name, last_name, email",
+          client: db
+        })
       ]);
 
       const invMap = new Map((investorsData || []).map(i => [String(i.id).toLowerCase(), i]));

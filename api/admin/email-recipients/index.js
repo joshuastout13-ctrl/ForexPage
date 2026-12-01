@@ -1,5 +1,5 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
-import { supabase } from "../../../lib/supabase.js";
+import { supabase, paginatedRead } from "../../../lib/supabase.js";
 
 export default async function handler(req, res) {
   const session = verifyAdminSession(req);
@@ -16,22 +16,15 @@ export default async function handler(req, res) {
       throw new Error("Supabase client not initialized on server");
     }
 
-    // Fetch investors
-    const { data: investors, error: invError } = await supabase
-      .from("investors")
-      .select("*")
-      .order("first_name", { ascending: true });
-
-    if (invError) throw invError;
-
-    // Fetch investor accounts to associate account IDs with recipients
-    const { data: accounts, error: accError } = await supabase
-      .from("investor_accounts")
-      .select("id, investor_id, name, status");
-
-    if (accError) {
-      console.warn("Could not fetch investor accounts:", accError.message);
-    }
+    // Fetch investors and investor accounts via paginated reads (fail closed on errors)
+    const [investors, accounts] = await Promise.all([
+      paginatedRead("investors", {
+        orderBy: { column: "first_name", ascending: true }
+      }),
+      paginatedRead("investor_accounts", {
+        select: "id, investor_id, name, status"
+      })
+    ]);
 
     const accountsMap = new Map();
     if (accounts) {

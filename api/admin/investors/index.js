@@ -1,5 +1,5 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
-import { supabase, readSupabaseTable } from "../../../lib/supabase.js";
+import { supabase, paginatedRead } from "../../../lib/supabase.js";
 import { hashPassword, isBcryptHash } from "../../../lib/password.js";
 import crypto from "node:crypto";
 
@@ -9,16 +9,13 @@ export default async function handler(req, res) {
 
   if (req.method === "GET") {
     try {
-      const { data: investors, error } = await supabase.from("investors").select("*").order("created_at", { ascending: false });
-      if (error) throw error;
-      
-      const [accRes, rulesRes] = await Promise.all([
-        supabase.from("investor_accounts").select("*"),
-        supabase.from("commission_rules").select("*")
+      const [investors, accounts, rules] = await Promise.all([
+        paginatedRead("investors", {
+          orderBy: { column: "created_at", ascending: false }
+        }),
+        paginatedRead("investor_accounts"),
+        paginatedRead("commission_rules")
       ]);
-
-      const accounts = accRes.data || [];
-      const rules = rulesRes.data || [];
 
       (investors || []).forEach(inv => {
         const invAccs = accounts.filter(a => 

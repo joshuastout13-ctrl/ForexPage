@@ -1,5 +1,5 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
-import { supabase } from "../../../lib/supabase.js";
+import { supabase, paginatedRead } from "../../../lib/supabase.js";
 import { calculateAvailableWithdrawalEquity, canonicalizeWithdrawalPeriod } from "../../../lib/withdrawal-validation.js";
 import { assertAuthoritativeProductionDb, assertAuditActor, buildDeterministicIdempotencyKey } from "../../../lib/financial-mutation-guard.js";
 import { assertPeriodUnlocked, isPeriodLockedError } from "../../../lib/period-lock-guard.js";
@@ -11,8 +11,9 @@ export default async function handler(req, res) {
 
   if (req.method === "GET") {
     try {
-      const { data, error } = await supabase.from("withdrawals").select("*").order("created_at", { ascending: false });
-      if (error) throw error;
+      const data = await paginatedRead("withdrawals", {
+        orderBy: { column: "created_at", ascending: false }
+      });
       return res.status(200).json({ withdrawals: data });
     } catch (error) {
       return res.status(500).json({ error: "Failed to retrieve withdrawals." });

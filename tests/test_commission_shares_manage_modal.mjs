@@ -93,20 +93,46 @@ function createInMemorySharesDb() {
       return {
         select() {
           const filters = [];
+          const orders = [];
+          let rangeBounds = null;
+          const execute = () => {
+            let matched = source.filter(r => matchRow(r, filters)).map(r => ({ ...r }));
+            if (orders.length > 0) {
+              matched.sort((a, b) => {
+                for (const o of orders) {
+                  const av = a[o.column];
+                  const bv = b[o.column];
+                  if (av === bv) continue;
+                  if (av === null || av === undefined) return o.ascending ? 1 : -1;
+                  if (bv === null || bv === undefined) return o.ascending ? -1 : 1;
+                  const cmp = typeof av === "number" && typeof bv === "number"
+                    ? av - bv
+                    : String(av).localeCompare(String(bv));
+                  if (cmp !== 0) return o.ascending ? cmp : -cmp;
+                }
+                return 0;
+              });
+            }
+            if (rangeBounds) {
+              matched = matched.slice(rangeBounds.from, rangeBounds.to + 1);
+            }
+            return matched;
+          };
           const chain = {
             eq(c, v) { filters.push(["eq", c, v]); return chain; },
             ilike(c, v) { filters.push(["ilike", c, v]); return chain; },
             or(expr) { filters.push(["or", null, expr]); return chain; },
+            order(c, opts = {}) { orders.push({ column: c, ascending: opts.ascending !== false }); return chain; },
+            range(from, to) { rangeBounds = { from, to }; return chain; },
             then(resolve, reject) {
               try {
-                const matched = source.filter(r => matchRow(r, filters)).map(r => ({ ...r }));
-                resolve({ data: matched, error: null });
+                resolve({ data: execute(), error: null });
               } catch (e) {
                 if (reject) reject(e);
               }
             },
             async maybeSingle() {
-              const matched = source.filter(r => matchRow(r, filters));
+              const matched = execute();
               return { data: matched[0] ? { ...matched[0] } : null, error: null };
             }
           };

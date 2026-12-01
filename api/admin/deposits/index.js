@@ -1,5 +1,5 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
-import { supabase as defaultSupabase } from "../../../lib/supabase.js";
+import { supabase as defaultSupabase, paginatedRead } from "../../../lib/supabase.js";
 import {
   assertAuthoritativeProductionDb as defaultAssertAuthoritativeDb,
   assertAuditActor
@@ -38,17 +38,19 @@ export default async function handler(req, res, deps = {}) {
   const session = verifyAdminSession(req);
   if (!session) return res.status(401).json({ error: "Unauthorized" });
 
-  const db = deps.supabase || defaultSupabase;
+  const db = Object.prototype.hasOwnProperty.call(deps, "supabase") ? deps.supabase : defaultSupabase;
   const ensureAuthoritativeDb = deps.assertAuthoritativeProductionDb || defaultAssertAuthoritativeDb;
 
   // ─── GET: List all deposits ───────────────────────────────────────────────
   if (req.method === "GET") {
     try {
-      const { data, error } = await db
-        .from("deposits")
-        .select("*")
-        .order("created_at", { ascending: false });
-      if (error) throw error;
+      if (!db) {
+        throw new Error("Supabase client not initialized");
+      }
+      const data = await paginatedRead("deposits", {
+        orderBy: { column: "created_at", ascending: false },
+        client: db
+      });
       return res.status(200).json({ deposits: data });
     } catch (err) {
       return res.status(500).json({ error: err.message });

@@ -1,5 +1,5 @@
 import { verifyAdminSession } from "../../lib/adminAuth.js";
-import { supabase } from "../../lib/supabase.js";
+import { paginatedRead } from "../../lib/supabase.js";
 
 export default async function handler(req, res) {
   const session = verifyAdminSession(req);
@@ -7,8 +7,9 @@ export default async function handler(req, res) {
 
   if (req.method === "GET") {
     try {
-      const { data, error } = await supabase.from("snapshots").select("*").order("created_at", { ascending: false });
-      if (error) throw error;
+      const data = await paginatedRead("snapshots", {
+        orderBy: { column: "created_at", ascending: false }
+      });
       return res.status(200).json({ snapshots: data });
     } catch (err) {
       return res.status(500).json({ error: err.message });
