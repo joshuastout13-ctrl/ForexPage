@@ -48,4 +48,5 @@ jobs:
           node "$REPO_ROOT/tests/test_cashflows_review_pagination.mjs"
           node "$REPO_ROOT/tests/test_admin_investor_update_atomicity.mjs"
           node "$REPO_ROOT/tests/test_admin_investor_delete_atomicity.mjs"
+          node "$REPO_ROOT/tests/test_total_performance_option_a.mjs"
           node "$REPO_ROOT/tests/test_nov_close_monthly_analysis.mjs"
