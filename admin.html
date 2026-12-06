@@ -160,6 +160,16 @@
     .file-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: rgba(79, 140, 255, 0.12); border: 1px solid rgba(127, 179, 255, 0.2); border-radius: 8px; font-size: 12px; color: var(--accent2); }
     .file-chip-remove { cursor: pointer; font-weight: bold; margin-left: 4px; opacity: 0.7; }
     .file-chip-remove:hover { opacity: 1; color: var(--danger); }
+    .beneficiaries-box { margin-top: 12px; background: rgba(255,255,255,0.03); padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); }
+    .beneficiaries-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    .beneficiary-row { display: grid; grid-template-columns: 1.5fr 1.2fr 0.7fr 36px; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .beneficiary-row input { width: 100%; font-size: 13px; padding: 8px 10px; }
+    .remove-ben-row-btn { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--danger); font-size: 18px; line-height: 1; }
+    @media (max-width: 640px) {
+      .beneficiary-row { grid-template-columns: 1fr 1fr; }
+      .beneficiary-row .ben-name { grid-column: 1 / -1; }
+      .beneficiary-row .remove-ben-row-btn { width: 100%; grid-column: 1 / -1; height: 32px; }
+    }
 </style>
 </head>
 <body>
@@ -1739,6 +1749,66 @@ let state = {
     document.getElementById('dynamicFormFields')?.addEventListener('input', resetDuplicateConfirm);
     document.getElementById('dynamicFormFields')?.addEventListener('change', resetDuplicateConfirm);
 
+    function createBeneficiaryRowHtml(b = {}) {
+      const nameVal = escapeHtml(b?.name ?? b?.full_name ?? b?.fullName ?? '');
+      const relVal = escapeHtml(b?.relationship ?? b?.relation ?? '');
+      const rawShare = b?.share_pct ?? b?.sharePct ?? b?.percentage ?? b?.pct;
+      const shareVal = (rawShare !== null && rawShare !== undefined && rawShare !== '') ? escapeHtml(String(rawShare)) : '';
+      return `
+        <div class="beneficiary-row">
+          <input type="text" class="ben-name" placeholder="Full Name" value="${nameVal}" maxlength="120" />
+          <input type="text" class="ben-relationship" placeholder="Relationship (optional)" value="${relVal}" maxlength="80" />
+          <input type="number" class="ben-share" step="0.01" min="0" max="100" placeholder="% (opt)" value="${shareVal}" />
+          <button type="button" class="secondary remove-ben-row-btn" title="Remove beneficiary" aria-label="Remove beneficiary">&times;</button>
+        </div>
+      `;
+    }
+
+    function updateBeneficiariesEmptyHint() {
+      const container = document.getElementById('beneficiariesRows');
+      const hint = document.getElementById('beneficiariesEmptyHint');
+      if (!container || !hint) return;
+      const hasRows = container.querySelectorAll('.beneficiary-row').length > 0;
+      hint.classList.toggle('hidden', hasRows);
+    }
+
+    function collectBeneficiariesFromModal() {
+      const container = document.getElementById('beneficiariesRows');
+      if (!container) return { ok: true, beneficiaries: undefined };
+      const rows = Array.from(container.querySelectorAll('.beneficiary-row'));
+      const beneficiaries = [];
+      let totalShare = 0;
+
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const name = String(row.querySelector('.ben-name')?.value || '').trim();
+        const relationship = String(row.querySelector('.ben-relationship')?.value || '').trim();
+        const rawShare = String(row.querySelector('.ben-share')?.value || '').trim();
+        const hasShare = rawShare !== '';
+
+        if (!name && !relationship && !hasShare) {
+          continue;
+        }
+        if (!name) {
+          return { ok: false, error: `Beneficiary row ${i + 1} requires a name.` };
+        }
+        let share_pct = null;
+        if (hasShare) {
+          const pct = Number(rawShare);
+          if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+            return { ok: false, error: `Beneficiary row ${i + 1} share % must be between 0.01 and 100.` };
+          }
+          share_pct = Math.round(pct * 100) / 100;
+          totalShare += share_pct;
+          if (totalShare > 100.005) {
+            return { ok: false, error: 'Total beneficiary share percentage cannot exceed 100%.' };
+          }
+        }
+        beneficiaries.push({ name, relationship, share_pct });
+      }
+      return { ok: true, beneficiaries };
+    }
+
     function openModal(tab, action, id = null, extraData = null) {
       const modal = document.getElementById('entityModal');
       const title = document.getElementById('modalTitle');
@@ -1785,6 +1855,9 @@ let state = {
         const startingCap = item ? (item.starting_capital !== undefined ? item.starting_capital : (matchingAcc ? matchingAcc.starting_capital : (item.startingcapital || 0))) : 0;
         const startDate = item ? (item.start_date || item.startdate || (matchingAcc ? matchingAcc.open_date : '') || new Date().toISOString().split('T')[0]) : new Date().toISOString().split('T')[0];
 
+        const existingBeneficiaries = item && Array.isArray(item.beneficiaries) ? item.beneficiaries : [];
+        const benRowsHtml = existingBeneficiaries.map(b => createBeneficiaryRowHtml(b)).join('');
+
         html = `
           <div class="form-group"><label>First Name</label><input id="field_first_name" value="${item ? escapeHtml(item.first_name || item.firstname || '') : ''}" required /></div>
           <div class="form-group"><label>Last Name</label><input id="field_last_name" value="${item ? escapeHtml(item.last_name || item.lastname || '') : ''}" required /></div>
@@ -1795,6 +1868,17 @@ let state = {
           <div class="form-group"><label>As Of Date / Start Date</label><input id="field_start_date" type="date" value="${startDate}" required /></div>
           <div class="form-group"><label>Investor Split %</label><input id="field_split_pct" type="number" step="0.1" value="${item ? (item.split_pct !== undefined ? item.split_pct : (item.split || 100)) : 100}" required /></div>
           <div class="form-group"><label>Monthly Draw ($)</label><input id="field_monthly_draw" type="number" step="0.01" value="${item ? (item.monthly_draw !== undefined ? item.monthly_draw : (item.monthlydraw || 0)) : 0}" /></div>
+          <div class="form-group beneficiaries-box">
+            <div class="beneficiaries-header">
+              <div>
+                <label style="margin:0; color:var(--text); font-weight:600;">Beneficiaries</label>
+                <div class="muted" style="font-size:11px; margin-top:2px;">Add 1 or multiple beneficiary rows displayed on this investor's portal landing page.</div>
+              </div>
+              <button type="button" id="addBeneficiaryRowBtn" class="secondary" style="padding:6px 12px; font-size:12px;">+ Add Beneficiary</button>
+            </div>
+            <div id="beneficiariesRows">${benRowsHtml}</div>
+            <div id="beneficiariesEmptyHint" class="muted ${existingBeneficiaries.length > 0 ? 'hidden' : ''}" style="font-size:12px; padding:4px 0;">No beneficiaries listed. Click "+ Add Beneficiary" to add one or more rows.</div>
+          </div>
           <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-top:12px; background:rgba(255,255,255,0.03); padding:10px 14px; border-radius:10px; border:1px solid var(--line);">
             <input type="checkbox" id="field_show_fund_performance" style="width:auto; cursor:pointer;" ${item && (item.show_fund_performance || item.showfundperformance) ? 'checked' : ''} />
             <label for="field_show_fund_performance" style="margin:0; cursor:pointer; color:var(--text); font-weight:600;">Show Fund Performance Card to Investor</label>
@@ -2003,6 +2087,24 @@ let state = {
 
       fields.innerHTML = html;
 
+      if (tab === 'investors') {
+        const benContainer = document.getElementById('beneficiariesRows');
+        document.getElementById('addBeneficiaryRowBtn')?.addEventListener('click', () => {
+          if (!benContainer) return;
+          benContainer.insertAdjacentHTML('beforeend', createBeneficiaryRowHtml());
+          updateBeneficiariesEmptyHint();
+          const rows = benContainer.querySelectorAll('.beneficiary-row');
+          const lastNameInput = rows[rows.length - 1]?.querySelector('.ben-name');
+          if (lastNameInput) lastNameInput.focus();
+        });
+        benContainer?.addEventListener('click', (ev) => {
+          const removeBtn = ev.target?.closest?.('.remove-ben-row-btn');
+          if (!removeBtn) return;
+          removeBtn.closest('.beneficiary-row')?.remove();
+          updateBeneficiariesEmptyHint();
+        });
+      }
+
       if (tab === 'commission_shares') {
         document.getElementById('btnAddShareRow')?.addEventListener('click', () => {
           const container = document.getElementById('bulkSharesContainer');
@@ -2128,6 +2230,13 @@ let state = {
             monthlyDraw: Number(document.getElementById('field_monthly_draw')?.value || 0),
             showFundPerformance: !!document.getElementById('field_show_fund_performance')?.checked
           };
+          const benCollect = collectBeneficiariesFromModal();
+          if (!benCollect.ok) {
+            throw new Error(benCollect.error || 'Invalid beneficiaries.');
+          }
+          if (benCollect.beneficiaries !== undefined) {
+            body.beneficiaries = benCollect.beneficiaries;
+          }
           const passVal = document.getElementById('field_password')?.value;
           if (passVal) {
             body.password = passVal;
