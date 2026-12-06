@@ -1,6 +1,7 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
 import { supabase, readSupabaseTable } from "../../../lib/supabase.js";
 import { hashPassword, isBcryptHash } from "../../../lib/password.js";
+import { normalizeBeneficiaries, parseStoredBeneficiaries } from "../../../lib/beneficiaries.js";
 import crypto from "node:crypto";
 
 export default async function handler(req, res) {
@@ -33,6 +34,7 @@ export default async function handler(req, res) {
           inv.account_id = invAccs[0].id;
         }
         inv.commissionRules = rules.filter(r => r.investor_id === inv.id);
+        inv.beneficiaries = parseStoredBeneficiaries(inv.beneficiaries);
       });
       
       return res.status(200).json({ investors });
@@ -62,6 +64,17 @@ export default async function handler(req, res) {
         });
       }
 
+      let benResult = null;
+      if (body.beneficiaries !== undefined) {
+        benResult = normalizeBeneficiaries(body.beneficiaries);
+        if (!benResult.ok) {
+          return res.status(400).json({
+            error: benResult.error,
+            code: "INVALID_BENEFICIARIES"
+          });
+        }
+      }
+
       const rawPwd = body.tempPassword !== undefined ? body.tempPassword : body.password;
       const cleanPwd = String(rawPwd || "").trim();
       const hashedPwd = cleanPwd ? (isBcryptHash(cleanPwd) ? cleanPwd : hashPassword(cleanPwd)) : "";
@@ -79,6 +92,7 @@ export default async function handler(req, res) {
         start_date: body.startDate || new Date().toISOString().split('T')[0],
         role: body.role || "Investor",
         show_fund_performance: body.showFundPerformance === true || body.showFundPerformance === "true" || body.show_fund_performance === true,
+        ...(benResult ? { beneficiaries: benResult.beneficiaries } : {}),
         notes: body.notes || ""
       };
 
@@ -91,6 +105,9 @@ export default async function handler(req, res) {
       }
       if (invError && invError.message && invError.message.includes("Could not find the '")) {
         const colMatch = invError.message.match(/Could not find the '([^']+)' column/);
+        if (colMatch && colMatch[1] === "beneficiaries" && benResult && benResult.beneficiaries.length > 0) {
+          throw new Error("SCHEMA_COLUMN_MISSING: Column public.investors.beneficiaries does not exist. Apply 20261206010000_add_investors_beneficiaries.sql before saving beneficiaries.");
+        }
         if (colMatch && colMatch[1]) {
           delete investorPayload[colMatch[1]];
           const retryRes = await supabase.from("investors").insert([investorPayload]).select();
