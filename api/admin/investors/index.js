@@ -117,16 +117,18 @@ export default async function handler(req, res) {
       }
       if (invError) throw invError;
 
-      // Optionally create an account row if starting data is provided
+      // Optionally create an account row and initial opening deposit if starting data is provided
       let accData = null;
+      let initDepData = null;
       const accId = body.accountId || body.portalUsername || newId;
       if (body.startingCapital !== undefined && body.startingCapital !== "") {
+        const startCapNum = Number(body.startingCapital || 0);
         const accPayload = {
           id: accId,
           investor_id: newId,
           name: body.name || [body.firstName, body.lastName].filter(Boolean).join(" ") || "Main Account",
-          starting_capital: Number(body.startingCapital || 0),
-          total_cash_in: Number(body.totalCashIn !== undefined ? body.totalCashIn : (body.startingCapital || 0)),
+          starting_capital: startCapNum,
+          total_cash_in: Number(body.totalCashIn !== undefined ? body.totalCashIn : startCapNum),
           open_date: investorPayload.start_date,
           status: "Active",
           is_commission: body.isCommission === true || body.isCommission === "true",
@@ -137,11 +139,40 @@ export default async function handler(req, res) {
         if (aError) {
           console.error("Failed to create investor account:", aError.message);
         } else {
-           accData = aData;
+          accData = aData;
+          if (accData && accData[0] && Number.isFinite(startCapNum) && startCapNum > 0) {
+            const initialDepositPayload = {
+              id: `dep_init_${crypto.randomBytes(4).toString("hex")}`,
+              investor_id: newId,
+              account_id: accId,
+              amount: startCapNum,
+              date: investorPayload.start_date,
+              effective_accounting_date: investorPayload.start_date,
+              type: "Initial Deposit",
+              status: "confirmed",
+              accounting_treatment: "HISTORICAL_PROVENANCE",
+              idempotency_key: `initial_open_${String(accId).toLowerCase()}_${investorPayload.start_date}`,
+              created_by: session.adminId || "admin_user",
+              notes: "Initial opening deposit recorded on investor creation"
+            };
+            const { data: dData, error: dError } = await supabase.from("deposits").insert([initialDepositPayload]).select();
+            if (dError) {
+              if (dError.code !== "23505") {
+                console.error("Failed to create initial opening deposit:", dError.message);
+              }
+            } else {
+              initDepData = dData;
+            }
+          }
         }
       }
 
-      return res.status(200).json({ success: true, investor: invData[0], account: accData ? accData[0] : null });
+      return res.status(200).json({
+        success: true,
+        investor: invData[0],
+        account: accData ? accData[0] : null,
+        initialDeposit: initDepData ? initDepData[0] : null
+      });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
