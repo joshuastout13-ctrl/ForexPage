@@ -316,6 +316,37 @@
       font-style: italic;
     }
 
+    .year-tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .year-tab-btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+      color: var(--muted, #94a3b8);
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .year-tab-btn:hover {
+      color: var(--text, #f8fafc);
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .year-tab-btn.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+
     /* Inputs & Buttons */
     input {
       width: 100%;
@@ -798,20 +829,22 @@
             </div>
           </div>
 
+          <div id="yearTabsBar" class="year-tabs-bar hidden" role="tablist" aria-label="Accounting Year"></div>
+
           <div class="card">
-            <h2 style="margin-bottom:20px;">Historical Monthly Returns</h2>
+            <h2 id="monthlyReturnsHeading" style="margin-bottom:20px;">Historical Monthly Returns</h2>
             <div class="month-grid" id="monthGrid"></div>
           </div>
 
           <div class="card">
-            <h2 style="margin-bottom:24px;">Monthly Performance Growth</h2>
+            <h2 id="perfChartHeading" style="margin-bottom:24px;">Monthly Performance Growth</h2>
             <div class="chart-container" style="height:350px; position:relative; width:100%; max-width:100%;">
               <canvas id="performanceChart"></canvas>
             </div>
           </div>
 
           <div class="card">
-            <h2 style="margin-bottom:24px;">Monthly Balance Breakdown</h2>
+            <h2 id="breakdownHeading" style="margin-bottom:24px;">Monthly Balance Breakdown</h2>
             <div class="table-container">
               <table id="breakdownTable"></table>
             </div>
@@ -1023,7 +1056,8 @@
 
     async function logout() {
       await fetch("/api/logout", { method: "POST" });
-      cachedDashboardData = null;
+      cachedDashboardByYear = {};
+      selectedDashboardYear = null;
       showView("login");
       document.getElementById("statusText").textContent = "Signed out";
     }
@@ -1496,8 +1530,8 @@
       document.getElementById("breakdownTable").innerHTML = head + `<tbody>${body}</tbody>`;
     }
 
-    let cachedDashboardData = null;
-    let cachedAt = 0;
+    let cachedDashboardByYear = {};
+    let selectedDashboardYear = null;
 
     // ── Centralized view visibility ──────────────────────────
     // Guarantees exactly one application state is visible at all times.
@@ -1523,7 +1557,7 @@
     }
 
     function showErrorState(message) {
-      cachedDashboardData = null;
+      cachedDashboardByYear = {};
       showView("error");
       const msgEl = document.getElementById("errorMessage");
       if (msgEl) {
@@ -1542,18 +1576,63 @@
     });
 
     // ── Dashboard loader with safe state transitions ─────────
-    async function loadDashboard(forceRefresh = false) {
+    function renderYearTabs(data) {
+      const bar = document.getElementById("yearTabsBar");
+      const activeYear = Number(data?.selectedYear) || 2026;
+      const years = Array.isArray(data?.availableYears) && data.availableYears.length
+        ? data.availableYears.map(Number).filter(Number.isInteger)
+        : [activeYear];
+
+      const mrHead = document.getElementById("monthlyReturnsHeading");
+      const pcHead = document.getElementById("perfChartHeading");
+      const bdHead = document.getElementById("breakdownHeading");
+      if (mrHead) mrHead.textContent = `Historical Monthly Returns (${activeYear})`;
+      if (pcHead) pcHead.textContent = `Monthly Performance Growth (${activeYear})`;
+      if (bdHead) bdHead.textContent = `Monthly Balance Breakdown (${activeYear})`;
+
+      if (!bar) return;
+      if (years.length <= 1) {
+        bar.classList.add("hidden");
+        bar.innerHTML = "";
+        return;
+      }
+
+      bar.innerHTML = years
+        .map((yr) => {
+          const isActive = yr === activeYear;
+          return `<button type="button" class="year-tab-btn${isActive ? " active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-year="${yr}">${yr}</button>`;
+        })
+        .join("");
+      bar.classList.remove("hidden");
+    }
+
+    function selectDashboardYear(yr) {
+      const target = Number(yr);
+      if (!Number.isInteger(target)) return;
+      if (target === selectedDashboardYear && cachedDashboardByYear[String(target)]) return;
+      loadDashboard(false, target);
+    }
+
+    async function loadDashboard(forceRefresh = false, requestedYear = null) {
       const now = Date.now();
       let data = null;
+      if (requestedYear !== null && requestedYear !== undefined) {
+        selectedDashboardYear = Number(requestedYear);
+      }
+      const cacheKey = selectedDashboardYear ? String(selectedDashboardYear) : "default";
 
       try {
-        if (!forceRefresh && cachedDashboardData && (now - cachedAt < 60000)) {
-          data = cachedDashboardData;
+        const cachedEntry = cachedDashboardByYear[cacheKey];
+        if (!forceRefresh && cachedEntry && (now - cachedEntry.cachedAt < 60000)) {
+          data = cachedEntry.data;
         } else {
-          const res = await fetch("/api/me", { cache: "no-store", headers: { "Cache-Control": "no-cache" } });
+          const url = selectedDashboardYear
+            ? `/api/me?year=${encodeURIComponent(selectedDashboardYear)}`
+            : "/api/me";
+          const res = await fetch(url, { cache: "no-store", headers: { "Cache-Control": "no-cache" } });
 
           if (res.status === 401 || res.status === 404) {
-            cachedDashboardData = null;
+            cachedDashboardByYear = {};
             showView("login");
             return;
           }
@@ -1573,13 +1652,19 @@
           }
 
           if (data.forcePasswordChange) {
-            cachedDashboardData = null;
+            cachedDashboardByYear = {};
             showView("changePassword");
             return;
           }
 
-          cachedDashboardData = data;
-          cachedAt = now;
+          const resolvedYear = data.selectedYear ? String(data.selectedYear) : cacheKey;
+          if (data.selectedYear) {
+            selectedDashboardYear = Number(data.selectedYear);
+          }
+          cachedDashboardByYear[resolvedYear] = { data, cachedAt: now };
+          if (!selectedDashboardYear || cacheKey === "default") {
+            cachedDashboardByYear["default"] = { data, cachedAt: now };
+          }
         }
 
         // Validate payload keys defensively
@@ -1607,6 +1692,7 @@
         renderSummary(data);
         renderLive(data);
         renderBeneficiaries(data);
+        renderYearTabs(data);
         renderMonths(data.monthlyHistory);
         renderChart(data);
 
@@ -1692,7 +1778,13 @@
     document.getElementById("loginBtn")?.addEventListener("click", login);
     document.getElementById("changePassBtn")?.addEventListener("click", changePassword);
     document.getElementById("logoutBtn")?.addEventListener("click", logout);
-    document.getElementById("retryBtn")?.addEventListener("click", () => loadDashboard(true));
+    document.getElementById("yearTabsBar")?.addEventListener("click", (e) => {
+      const btn = e.target.closest(".year-tab-btn");
+      if (!btn) return;
+      const yr = Number(btn.getAttribute("data-year"));
+      if (Number.isInteger(yr)) selectDashboardYear(yr);
+    });
+    document.getElementById("retryBtn")?.addEventListener("click", () => loadDashboard(true, selectedDashboardYear));
     document.getElementById("errorLogoutBtn")?.addEventListener("click", logout);
     
     document.getElementById("summaryGrid")?.addEventListener("click", (e) => {

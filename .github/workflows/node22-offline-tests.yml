@@ -50,3 +50,4 @@ jobs:
           node "$REPO_ROOT/tests/test_admin_investor_delete_atomicity.mjs"
           node "$REPO_ROOT/tests/test_investor_beneficiaries.mjs"
           node "$REPO_ROOT/tests/test_nov_close_monthly_analysis.mjs"
+          node "$REPO_ROOT/tests/test_year_tabs_and_initial_deposit.mjs"
