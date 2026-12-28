@@ -1080,30 +1080,39 @@
       let perfSubvalue = null;
       let perfClass = "";
 
-      if (isComplete && summary.totalPerformancePct !== null && summary.totalPerformancePct !== undefined) {
-        perfValue = pct(summary.totalPerformancePct);
-        perfSubvalue = money(summary.totalPerformanceDollar);
-        perfClass = summary.totalPerformancePct >= 0 ? 'success' : 'warning';
+      const isTotalGainUnavailable = Boolean(summary.totalGainUnavailable);
+      const hasCumulativeTwr =
+        !isTotalGainUnavailable &&
+        summary.cumulativeTradingReturnTwrPct !== null &&
+        summary.cumulativeTradingReturnTwrPct !== undefined;
+
+      if (hasCumulativeTwr) {
+        perfValue = pct(summary.cumulativeTradingReturnTwrPct);
+        perfSubvalue = summary.cumulativeTwrScopeLabel
+          ? `<span style="font-size:11px; color:var(--muted);">${summary.cumulativeTwrScopeLabel}</span>`
+          : null;
+        perfClass = summary.cumulativeTradingReturnTwrPct >= 0 ? 'success' : 'warning';
       } else {
         perfValue = "—";
         perfSubvalue = null;
         perfClass = "";
       }
 
-      const isTotalGainUnavailable = Boolean(summary.totalGainUnavailable);
+      const tradingGainVal = summary.cumulativeTradingGainDollar ?? summary.totalGain ?? summary.total_gain;
       const totalGainDisplay = isTotalGainUnavailable
         ? renderUnavailableBadge(summary.totalGainStatusText)
-        : money(summary.totalGain ?? summary.total_gain);
-      const totalGainSubvalue = (!isTotalGainUnavailable && summary.totalGainScopeLabel)
-        ? `<span style="font-size:11px; color:var(--muted);">${summary.totalGainScopeLabel}</span>`
+        : money(tradingGainVal);
+      const gainScopeLabel = summary.cumulativeTwrScopeLabel || summary.totalGainScopeLabel;
+      const totalGainSubvalue = (!isTotalGainUnavailable && gainScopeLabel)
+        ? `<span style="font-size:11px; color:var(--muted);">${gainScopeLabel}</span>`
         : null;
 
       const metrics = [
         { label: "Current Balance", value: money(summary.currentBalance ?? summary.current_balance), icon: ICONS.balance, class: 'success' },
-        { label: "Total Gain YTD", value: totalGainDisplay, subvalue: totalGainSubvalue, icon: ICONS.gain, class: isTotalGainUnavailable ? 'warning' : 'success' },
+        { label: "Total Trading Gain", value: totalGainDisplay, subvalue: totalGainSubvalue, icon: ICONS.gain, class: isTotalGainUnavailable ? 'warning' : 'success' },
         { label: "Total Deposits", value: totalDepositsVal, subvalue: totalDepositsSubvalue, icon: ICONS.cashin },
         { 
-          label: "Total Performance", 
+          label: "Cumulative Trading Return (TWR)", 
           value: perfValue, 
           subvalue: perfSubvalue,
           icon: ICONS.performance,
