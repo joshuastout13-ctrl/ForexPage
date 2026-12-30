@@ -1065,6 +1065,7 @@
     function renderSummary(data) {
       window.currentCommissionBreakdown = data.commissionBreakdown || [];
       window.currentDashboardSummary = data.summary || {};
+      window.currentDashboardSelectedYear = Number(data.selectedYear) || 2026;
 
       const summary = data.summary || {};
       const investor = data.investor || {};
@@ -1149,9 +1150,11 @@
 
         // October display: remove capitalization explanation, do not add replacement explanatory text, warnings, disclaimers, or labels
         const monthCommSubvalue = null;
-        const ytdCommScope = (earnedMonthName && capMonthName)
-          ? `Jan–${earnedMonthName} 2026 earned`
-          : (earnedMonthName ? `Jan–${earnedMonthName} 2026 earned` : null);
+        const selectedYear = Number(data.selectedYear) || 2026;
+        const ytdCompletedMonths = Number(summary.commissionsYtdCompletedMonthsCount ?? 0);
+        const ytdCommScope = (ytdCompletedMonths > 0 && earnedMonthName)
+          ? `Jan–${earnedMonthName} ${selectedYear} earned`
+          : null;
         const ytdCommSubvalue = ytdCommScope
           ? `<span style="font-size:11px; color:var(--muted); display:block; font-weight:600;">${ytdCommScope}</span>`
           : null;
@@ -1193,10 +1196,13 @@
       const capMonthName = (summary.commissionsCapitalizedMonthName && summary.commissionsCapitalizedMonthName !== 'N/A')
         ? summary.commissionsCapitalizedMonthName
         : null;
-      const earnedMonthLabel = earnedMonthName ? `${earnedMonthName} 2026` : "Latest Completed Month";
-      const activityMonthLabel = capMonthName ? `${capMonthName} 2026` : earnedMonthLabel;
+      const selectedYear = Number(window.currentDashboardSelectedYear) || 2026;
+      const earnedYear = summary.commissionsEarnedMonthYear || selectedYear;
+      const capYear = summary.commissionsCapitalizedMonthYear || selectedYear;
+      const earnedMonthLabel = earnedMonthName ? `${earnedMonthName} ${earnedYear}` : "Latest Completed Month";
+      const activityMonthLabel = capMonthName ? `${capMonthName} ${capYear}` : earnedMonthLabel;
       const attributionLabel = summary.bookedCommissionsAttributionLabel ||
-        ((earnedMonthName && capMonthName) ? `${earnedMonthName} 2026 commission — capitalized in ${capMonthName}` : earnedMonthLabel);
+        ((earnedMonthName && capMonthName) ? `${earnedMonthName} ${earnedYear} commission — capitalized in ${capMonthName}` : earnedMonthLabel);
       const table = document.getElementById("commissionTable");
       
       const head = `
@@ -1224,7 +1230,7 @@
               </span>
             </th>
             <th style="text-align:right;">${activityMonthLabel} (Booked)</th>
-            <th style="text-align:right;">2026 Booked YTD</th>
+            <th style="text-align:right;">${selectedYear} Booked YTD</th>
           </tr>
         </thead>
       `;
@@ -1489,6 +1495,13 @@
                 : 'Commission Added';
               activityHtml += `<div class="green">+${money(commAdded)} ${commLabel}${r.isProjection ? ' (Projected)' : ''}</div>`;
             }
+          }
+        } else if (idx === 0 && r.priorYearCapitalizedCommission) {
+          const pyc = r.priorYearCapitalizedCommission;
+          if (pyc.isUnverified) {
+            activityHtml += `<div class="safeguard-unavailable" style="font-size:11px; color:var(--muted);">${pyc.month} Commission: Pending Verification</div>`;
+          } else if (Number(pyc.amount) > 0) {
+            activityHtml += `<div class="green">+${money(pyc.amount)} ${pyc.month} ${pyc.year} commission — capitalized in ${r.month}</div>`;
           }
         }
         if (r.recurringDraw > 0) activityHtml += `<div class="red">-${money(r.recurringDraw)} Draw</div>`;
