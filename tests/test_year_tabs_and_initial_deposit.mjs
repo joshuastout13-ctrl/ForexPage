@@ -341,7 +341,110 @@ async function run() {
     assert.strictEqual(insertedRows.deposits.length, 0);
   }
 
-  // 5. Static contracts for api/me.js and index.html
+  // 5. Cross-year January 1 commission display (Dec 2026 locked vs unlocked)
+  {
+    const makeCommRolloverData = ({ asOfDate, decLocked, decEarnings = [] }) => ({
+      asOfDate,
+      rawInvestors: [
+        {
+          id: "rec_1",
+          first_name: "Rec",
+          last_name: "One",
+          portal_username: "rec1",
+          active: true,
+          split_pct: 100,
+          monthly_draw: 0,
+          start_date: "2026-01-01",
+          role: "Investor"
+        },
+        {
+          id: "src_1",
+          first_name: "Src",
+          last_name: "Investor",
+          portal_username: "src1",
+          active: true,
+          split_pct: 70,
+          monthly_draw: 0,
+          start_date: "2026-01-01",
+          role: "Investor"
+        }
+      ],
+      accounts: [
+        { id: "acc_rec1", investor_id: "rec_1", starting_capital: 100000, open_date: "2026-01-01", status: "Active", is_commission: true },
+        { id: "acc_src1", investor_id: "src_1", starting_capital: 200000, open_date: "2026-01-01", status: "Active", is_commission: false }
+      ],
+      returnsSheet: [
+        { year: 2026, month_number: 11, month: "November", gross_return_pct: 3.18, locked: true },
+        { year: 2026, month_number: 12, month: "December", gross_return_pct: 2.94, locked: decLocked },
+        { year: 2027, month_number: 1, month: "January", gross_return_pct: 0, locked: false }
+      ],
+      depositsSheet: [],
+      withdrawalsSheet: [],
+      commissionRulesTable: [],
+      commissionSharesTable: [
+        { id: "cs_1", source_investor_id: "src_1", recipient_investor_id: "rec_1", commission_percent: 30, effective_start_date: "2026-01-01", status: "active" }
+      ],
+      commissionEarningsTable: [
+        { id: "ce_nov", recipient_id: "rec_1", source_investor_id: "src_1", year: 2026, month_number: 11, amount: 1500, status: "ACTIVE", created_at: "2026-12-01T10:00:00Z" },
+        ...decEarnings
+      ],
+      historyTable: [
+        { investor_id: "rec_1", year: 2026, month_number: 11, opening_balance: 100000, ending_balance: 103180, gross_return_pct: 3.18, locked: true },
+        { investor_id: "rec_1", year: 2026, month_number: 12, opening_balance: 104680, ending_balance: decLocked ? 107757.59 : 104680, gross_return_pct: decLocked ? 2.94 : 0, locked: decLocked },
+        { investor_id: "src_1", year: 2026, month_number: 12, opening_balance: 200000, deposits: 0, withdrawals: 0, ending_balance: 204116, gross_return_pct: 2.94, locked: decLocked },
+        ...(decLocked ? [{ investor_id: "rec_1", year: 2027, month_number: 1, opening_balance: 109521.59, ending_balance: 109521.59, gross_return_pct: 0, locked: false }] : [])
+      ],
+      cutoverTable: [],
+      live: { today: "0.00%", week: "0.00%", month: "0.00%", year: "0.00%", source: "Offline" }
+    });
+
+    // 5a. Post-close Jan 1, 2027 (3:00 AM PT, Dec locked)
+    const decRow = { id: "ce_dec", recipient_id: "rec_1", source_investor_id: "src_1", year: 2026, month_number: 12, amount: 1764, status: "ACTIVE", created_at: "2027-01-01T10:00:00Z" };
+    const lockedData = makeCommRolloverData({ asOfDate: "2027-01-01T11:00:00Z", decLocked: true, decEarnings: [decRow] });
+
+    const dash2027 = await buildInvestorDashboard("rec_1", lockedData);
+    assert.strictEqual(dash2027.selectedYear, 2027);
+    assert.strictEqual(dash2027.summary.commissionsActivityMonthName, "December");
+    assert.strictEqual(dash2027.summary.commissionsEarnedMonthYear, 2026);
+    assert.strictEqual(dash2027.summary.commissionsCapitalizedMonthName, "January");
+    assert.strictEqual(dash2027.summary.commissionsCapitalizedMonthYear, 2027);
+    assert.strictEqual(dash2027.summary.commissionsYtdCompletedMonthsCount, 0);
+    assert.strictEqual(dash2027.summary.bookedCommissionsEarnedMonth, 1764);
+    assert.strictEqual(dash2027.summary.bookedCommissionsEarnedYear, 0);
+    assert.strictEqual(dash2027.summary.commissionsVerificationStatus, "VERIFIED");
+    assert.strictEqual(dash2027.summary.commissionsUnavailable, false);
+    assert.strictEqual(dash2027.commissionBreakdown.length, 1);
+    assert.strictEqual(dash2027.commissionBreakdown[0].monthAmount, 1764);
+    assert.strictEqual(dash2027.commissionBreakdown[0].yearAmount, 0);
+    assert.strictEqual(dash2027.commissionBreakdown[0].percent, 30);
+    assert.strictEqual(dash2027.commissionBreakdown[0].eligibleCapital, 200000);
+    assert.deepStrictEqual(dash2027.breakdown[0].priorYearCapitalizedCommission, {
+      year: 2026,
+      month: "December",
+      amount: 1764,
+      isUnverified: false
+    });
+
+    const dash2026 = await buildInvestorDashboard("rec_1", lockedData, { year: 2026 });
+    assert.strictEqual(dash2026.selectedYear, 2026);
+    assert.strictEqual(dash2026.summary.commissionsYtdCompletedMonthsCount, 12);
+    assert.strictEqual(dash2026.summary.bookedCommissionsEarnedMonth, 1764);
+    assert.strictEqual(dash2026.summary.bookedCommissionsEarnedYear, 3264);
+
+    // 5b. Pre-close Jan 1, 2027 (1:00 AM PT, Dec unlocked) -> fails closed
+    const unlockedData = makeCommRolloverData({ asOfDate: "2027-01-01T09:00:00Z", decLocked: false, decEarnings: [] });
+    const dashPreClose = await buildInvestorDashboard("rec_1", unlockedData);
+    assert.strictEqual(dashPreClose.summary.commissionsUnavailable, true);
+    assert.strictEqual(dashPreClose.summary.commissionsVerificationStatus, "UNVERIFIED");
+    assert.deepStrictEqual(dashPreClose.breakdown[0].priorYearCapitalizedCommission, {
+      year: 2026,
+      month: "December",
+      amount: 0,
+      isUnverified: true
+    });
+  }
+
+  // 6. Static contracts for api/me.js and index.html
   {
     const meSrc = fs.readFileSync(path.join(repoRoot, "api/me.js"), "utf8");
     assert.ok(meSrc.includes("Invalid year parameter"), "api/me.js must reject invalid year param");
@@ -352,6 +455,9 @@ async function run() {
     assert.ok(htmlSrc.includes("function renderYearTabs"), "index.html must define renderYearTabs");
     assert.ok(htmlSrc.includes("function selectDashboardYear"), "index.html must define selectDashboardYear");
     assert.ok(htmlSrc.includes("/api/me?year="), "index.html must fetch /api/me?year= for selected tabs");
+    assert.ok(!htmlSrc.includes("2026 Booked YTD"), "index.html must not hardcode 2026 Booked YTD");
+    assert.ok(!htmlSrc.includes("Jan–${earnedMonthName} 2026 earned"), "index.html must not hardcode 2026 in ytdCommScope");
+    assert.ok(htmlSrc.includes("priorYearCapitalizedCommission"), "index.html must render priorYearCapitalizedCommission on January row");
   }
 
   assert.strictEqual(networkCalls.length, 0, "Zero network calls allowed in offline test");
