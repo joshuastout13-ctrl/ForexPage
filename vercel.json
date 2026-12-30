@@ -72,7 +72,7 @@
     },
     {
       "path": "/api/cron/month-end-close",
-      "schedule": "0 10 1 * *"
+      "schedule": "0 10,14,18 1 * *"
     }
   ]
 }
