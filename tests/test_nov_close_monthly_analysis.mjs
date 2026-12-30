@@ -420,12 +420,13 @@ async function run() {
       });
     }
 
-    // 4a. Default flags (unset env vars) -> Dec 2026 auto-freezes Monthly Analysis 3.02% over stale 2.94% and rolls to 2027-01
+    // 4a. Default flags (unset env vars) -> Dec 2026 auto-locks stored Admin Monthly Returns (3.05%) without calling Myfxbook and rolls to 2027-01
     {
       delete process.env.AUTO_MONTH_END_CLOSE_ENABLED;
       delete process.env.ACCOUNTING_FINALIZATION_ENABLED;
       delete process.env.ACCOUNTING_RETURN_FREEZE_ENABLED;
 
+      let fetcherCalled = false;
       const decHist = [
         { id: "h_nov", investor_id: "inv_1", year: 2026, month_number: 11, opening_balance: 100000, ending_balance: 103180, gross_return_pct: 3.18, locked: true },
         { id: "h_dec", investor_id: "inv_1", year: 2026, month_number: 12, opening_balance: 103180, ending_balance: 103180, gross_return_pct: 0, locked: false }
@@ -434,7 +435,7 @@ async function run() {
       const autoDb = makeStatefulCronDb({
         monthlyReturns: [
           { year: 2026, month_number: 11, month: "November", gross_return_pct: 3.18, locked: true, source: "MYFXBOOK_COMPLETED_MONTH" },
-          { year: 2026, month_number: 12, month: "December", gross_return_pct: 2.94, locked: false, source: "Myfxbook (Auto Sync)" }
+          { year: 2026, month_number: 12, month: "December", gross_return_pct: 3.05, locked: false, source: "Myfxbook (Auto Sync)" }
         ],
         rpcImpl: async (name, args, st) => {
           assert.strictEqual(name, "finalize_monthly_accounting_v2");
@@ -459,37 +460,29 @@ async function run() {
         asOfDate: "2027-01-01T10:00:00Z", // 2:00 AM PST Jan 1, 2027
         loadAccountingData: makeStatefulLoader(autoDb, decHist),
         dispatchAdministratorAlert: async () => {},
-        fetchMonthlyAnalysisReturn: async ({ year, month }) => {
-          assert.strictEqual(year, 2026);
-          assert.strictEqual(month, 12);
-          return {
-            available: true,
-            targetYear: 2026,
-            targetMonth: 12,
-            grossReturnPct: 3.02,
-            rawLabel: "Dec 2026, 3.02",
-            source: "MYFXBOOK_MONTHLY_ANALYSIS",
-            capturedAt: "2027-01-01T10:00:00Z"
-          };
+        fetchMonthlyAnalysisReturn: async () => {
+          fetcherCalled = true;
+          throw new Error("Live auto-close must use stored Admin Monthly Returns without calling Myfxbook");
         }
       });
 
+      assert.strictEqual(fetcherCalled, false);
       assert.strictEqual(res.statusCode, 200, JSON.stringify(res.payload));
       assert.strictEqual(res.payload.mode, "AUTO_FINALIZED");
       assert.strictEqual(res.payload.targetYear, 2026);
       assert.strictEqual(res.payload.targetMonth, 12);
-      assert.strictEqual(res.payload.resolvedGrossReturnPct, 3.02);
-      assert.strictEqual(res.payload.monthlyAnalysisVerification?.priorStoredGrossReturnPct, 2.94);
+      assert.strictEqual(res.payload.resolvedGrossReturnPct, 3.05);
+      assert.strictEqual(res.payload.monthlyAnalysisVerification?.reason, "ADMIN_MONTHLY_RETURNS_STORED");
 
       const decRow = autoDb.state.monthlyReturns.find((r) => r.year === 2026 && r.month_number === 12);
-      assert.strictEqual(decRow.gross_return_pct, 3.02);
+      assert.strictEqual(decRow.gross_return_pct, 3.05);
       assert.strictEqual(decRow.locked, true);
-      assert.strictEqual(decRow.source, "MYFXBOOK_COMPLETED_MONTH");
+      assert.strictEqual(decRow.source, "Myfxbook (Auto Sync)");
 
       assert.ok(capturedRpcArgs, "finalize_monthly_accounting_v2 RPC must be called");
       assert.strictEqual(capturedRpcArgs.p_year, 2026);
       assert.strictEqual(capturedRpcArgs.p_month_number, 12);
-      assert.strictEqual(capturedRpcArgs.p_gross_return_pct, 3.02);
+      assert.strictEqual(capturedRpcArgs.p_gross_return_pct, 3.05);
       assert.strictEqual(capturedRpcArgs.p_rollover_history_json.length, 1);
       assert.strictEqual(capturedRpcArgs.p_rollover_history_json[0].year, 2027);
       assert.strictEqual(capturedRpcArgs.p_rollover_history_json[0].month_number, 1);
@@ -537,7 +530,29 @@ async function run() {
       assert.strictEqual(decRow.gross_return_pct, 3.15);
     }
 
-    // 4c. Explicit kill switch (AUTO_MONTH_END_CLOSE_ENABLED=false) stays in SHADOW_PREVIEW_ONLY with 0 writes
+    // 4c. Untouched default placeholder ("Admin maintained", 0%, unlocked) fails closed with 422 and zero writes
+    {
+      delete process.env.AUTO_MONTH_END_CLOSE_ENABLED;
+      delete process.env.ACCOUNTING_FINALIZATION_ENABLED;
+      delete process.env.ACCOUNTING_RETURN_FREEZE_ENABLED;
+
+      const placeholderDb = makeStatefulCronDb({
+        monthlyReturns: [
+          { year: 2027, month_number: 1, month: "January", gross_return_pct: 0, locked: false, source: "Admin maintained" }
+        ]
+      });
+      const { req, res } = makeReqRes({ headers: { authorization: "Bearer test_nov_close_secret" } });
+      await cronMonthEndCloseHandler(req, res, {
+        supabase: placeholderDb,
+        asOfDate: "2027-02-01T10:00:00Z",
+        dispatchAdministratorAlert: async () => {}
+      });
+      assert.strictEqual(res.statusCode, 422);
+      assert.strictEqual(res.payload.error, "MISSING_COMPLETED_MONTH_RETURN");
+      assert.strictEqual(placeholderDb.state.writes.length, 0);
+    }
+
+    // 4d. Explicit kill switch (AUTO_MONTH_END_CLOSE_ENABLED=false) stays in SHADOW_PREVIEW_ONLY with 0 writes
     {
       process.env.AUTO_MONTH_END_CLOSE_ENABLED = "false";
       delete process.env.ACCOUNTING_FINALIZATION_ENABLED;
@@ -550,7 +565,7 @@ async function run() {
       const shadowDb = makeStatefulCronDb({
         monthlyReturns: [
           { year: 2026, month_number: 11, month: "November", gross_return_pct: 3.18, locked: true, source: "MYFXBOOK_COMPLETED_MONTH" },
-          { year: 2026, month_number: 12, month: "December", gross_return_pct: 2.94, locked: false, source: "Myfxbook (Auto Sync)" }
+          { year: 2026, month_number: 12, month: "December", gross_return_pct: 3.05, locked: false, source: "Myfxbook (Auto Sync)" }
         ]
       });
 
@@ -564,7 +579,7 @@ async function run() {
           available: true,
           targetYear: 2026,
           targetMonth: 12,
-          grossReturnPct: 2.94,
+          grossReturnPct: 3.05,
           source: "MYFXBOOK_MONTHLY_ANALYSIS",
           capturedAt: "2027-01-01T10:00:00Z"
         })
@@ -575,7 +590,7 @@ async function run() {
       assert.strictEqual(shadowDb.state.writes.length, 0);
     }
 
-    // 4d. Already finalized period skips cleanly with 0 scraper calls and 0 DB writes
+    // 4e. Already finalized period skips cleanly with 0 scraper calls and 0 DB writes
     {
       delete process.env.AUTO_MONTH_END_CLOSE_ENABLED;
       let fetcherCalled = false;
@@ -600,7 +615,17 @@ async function run() {
       assert.strictEqual(doneDb.state.writes.length, 0);
     }
 
-    console.log("  PASS [4]: automatic month-end close defaults ON, freezes verified/manual returns, rolls to 2027-01, respects kill-switch, and skips idempotently");
+    // 4f. api/admin/monthly-returns.js defaults source to "Manual" when omitted
+    {
+      const { readFileSync } = await import("node:fs");
+      const mrSrc = readFileSync(new URL("../api/admin/monthly-returns.js", import.meta.url), "utf8");
+      assert.ok(
+        mrSrc.includes('updates.source = body.source !== undefined ? body.source : "Manual";'),
+        "api/admin/monthly-returns.js must default source to Manual so Admin edits are preserved"
+      );
+    }
+
+    console.log("  PASS [4]: automatic month-end close uses stored Admin Monthly Returns without Myfxbook, rejects untouched placeholders, and protects Manual edits");
     console.log("ALL NOVEMBER CLOSE MONTHLY ANALYSIS TESTS PASSED (4/4 suites).");
   } finally {
     process.env.CRON_SECRET = prevCronSecret;

@@ -44,7 +44,7 @@ export default async function handler(req, res) {
         last_updated: new Date().toISOString()
       };
 
-      if (body.source !== undefined) updates.source = body.source;
+      updates.source = body.source !== undefined ? body.source : "Manual";
       if (body.notes !== undefined) updates.notes = body.notes;
       if (body.locked !== undefined) updates.locked = Boolean(body.locked);
 
