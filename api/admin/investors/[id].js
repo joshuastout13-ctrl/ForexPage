@@ -1,6 +1,7 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
 import { supabase } from "../../../lib/supabase.js";
 import { hashPassword, isBcryptHash } from "../../../lib/password.js";
+import { normalizeBeneficiaries } from "../../../lib/beneficiaries.js";
 
 export default async function handler(req, res) {
   const session = verifyAdminSession(req);
@@ -30,6 +31,13 @@ export default async function handler(req, res) {
       if (body.role !== undefined) updates.role = body.role;
       if (body.showFundPerformance !== undefined) updates.show_fund_performance = (body.showFundPerformance === true || body.showFundPerformance === "true");
       if (body.show_fund_performance !== undefined) updates.show_fund_performance = (body.show_fund_performance === true || body.show_fund_performance === "true");
+      if (body.beneficiaries !== undefined) {
+        const benRes = normalizeBeneficiaries(body.beneficiaries);
+        if (!benRes.ok) {
+          return res.status(400).json({ error: benRes.error, code: "INVALID_BENEFICIARIES" });
+        }
+        updates.beneficiaries = benRes.beneficiaries;
+      }
       if (body.notes !== undefined) updates.notes = body.notes;
 
       // Handle commission rules if provided

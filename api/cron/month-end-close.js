@@ -1,4 +1,6 @@
 import { supabase } from "../../lib/supabase.js";
+import { CONFIG } from "../../lib/config.js";
+import { fetchMyfxbookMonthlyAnalysisReturn } from "../../lib/myfxbook.js";
 import { loadAccountingData } from "../../lib/paginated-read.js";
 import { verifyAdminSession } from "../../lib/adminAuth.js";
 import { getFundAccountingDate, evaluateMonthState, MonthState } from "../../lib/month-state.js";
@@ -39,6 +41,7 @@ export default async function handler(req, res, deps = {}) {
 
   const accountingDataLoader = deps.loadAccountingData || loadAccountingData;
   const alertDispatcher = deps.dispatchAdministratorAlert || dispatchAdministratorAlert;
+  const monthlyAnalysisFetcher = deps.fetchMonthlyAnalysisReturn || fetchMyfxbookMonthlyAnalysisReturn;
 
   try {
     // Dependency-injected simulation clock only; ignore HTTP query/body overrides.
@@ -97,11 +100,35 @@ export default async function handler(req, res, deps = {}) {
     if (retErr) throw retErr;
 
     const retRow = retRows?.[0] || null;
-    if (!retRow || retRow.gross_return_pct === null || retRow.gross_return_pct === undefined || isNaN(Number(retRow.gross_return_pct))) {
+    const autoCloseEnabled = process.env.AUTO_MONTH_END_CLOSE_ENABLED !== "false";
+    const finalizationEnabled = process.env.ACCOUNTING_FINALIZATION_ENABLED !== "false";
+    const freezeEnabled = process.env.ACCOUNTING_RETURN_FREEZE_ENABLED !== "false";
+    const isReturnLocked = Boolean(retRow && (retRow.locked === true || String(retRow.locked).toLowerCase() === "true"));
+    const isManualOverride = Boolean(
+      retRow && (
+        String(retRow.source || "").trim().toLowerCase() === "manual" ||
+        retRow.is_override === true ||
+        String(retRow.is_override).toLowerCase() === "true"
+      )
+    );
+    const hasNumericStoredReturn = Boolean(
+      retRow &&
+      retRow.gross_return_pct !== null &&
+      retRow.gross_return_pct !== undefined &&
+      !isNaN(Number(retRow.gross_return_pct))
+    );
+    const isUntouchedPlaceholder = Boolean(
+      retRow &&
+      !isReturnLocked &&
+      String(retRow.source || "").trim().toLowerCase() === "admin maintained" &&
+      Number(retRow.gross_return_pct) === 0
+    );
+
+    if (!hasNumericStoredReturn || isUntouchedPlaceholder) {
       await alertDispatcher({
         severity: "P0",
         subject: `[4XTRACK] Month-End Close Blocked: Missing Return for ${targetYear}-${String(targetMonth).padStart(2, "0")}`,
-        body: `Scheduled month-end close could not find a numeric monthly_returns entry for ${targetYear}-${String(targetMonth).padStart(2, "0")}. No database writes were made.`
+        body: `Scheduled month-end close could not find a finalized Admin Monthly Returns value for ${targetYear}-${String(targetMonth).padStart(2, "0")}. No database writes were made.`
       }).catch(() => {});
 
       return res.status(422).json({
@@ -112,10 +139,78 @@ export default async function handler(req, res, deps = {}) {
       });
     }
 
-    const autoCloseEnabled = process.env.AUTO_MONTH_END_CLOSE_ENABLED === "true";
-    const finalizationEnabled = process.env.ACCOUNTING_FINALIZATION_ENABLED === "true";
-    const freezeEnabled = process.env.ACCOUNTING_RETURN_FREEZE_ENABLED === "true";
-    const isReturnLocked = retRow.locked === true || String(retRow.locked).toLowerCase() === "true";
+    let resolvedGrossReturnPct = Number(retRow.gross_return_pct);
+    let monthlyAnalysisVerification = {
+      checked: false,
+      reason: isReturnLocked ? "RETURN_ALREADY_LOCKED" : (isManualOverride ? "ADMIN_MANUAL_OVERRIDE" : "ADMIN_MONTHLY_RETURNS_STORED"),
+      grossReturnPct: resolvedGrossReturnPct,
+      source: retRow.source || "ADMIN_MONTHLY_RETURNS"
+    };
+
+    // Optional shadow-only verification when explicitly injected via deps.fetchMonthlyAnalysisReturn.
+    // Live automatic close always uses the stored Admin -> 4. Monthly Returns value directly without scraping Myfxbook.
+    if ((!autoCloseEnabled || !finalizationEnabled) && !isReturnLocked && !isManualOverride && Boolean(deps.fetchMonthlyAnalysisReturn)) {
+      const ma = await monthlyAnalysisFetcher({ year: targetYear, month: targetMonth });
+      if (!ma || ma.available !== true || ma.grossReturnPct === null || ma.grossReturnPct === undefined || !Number.isFinite(Number(ma.grossReturnPct))) {
+        await alertDispatcher({
+          severity: "P0",
+          subject: `[4XTRACK] Month-End Close Blocked: Monthly Analysis Unavailable (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
+          body: `Myfxbook Monthly Analysis return could not be verified for ${targetYear}-${String(targetMonth).padStart(2, "0")} (${ma?.reason || "UNAVAILABLE"}). Month left pending with zero database writes.`
+        }).catch(() => {});
+
+        return res.status(422).json({
+          success: false,
+          error: "MONTHLY_ANALYSIS_UNAVAILABLE",
+          reason: ma?.reason || "UNAVAILABLE",
+          targetYear,
+          targetMonth
+        });
+      }
+
+      if (ma.capturedAt && evaluateMonthState(targetYear, targetMonth, ma.capturedAt) !== MonthState.HISTORICAL_SETTLED) {
+        await alertDispatcher({
+          severity: "P0",
+          subject: `[4XTRACK] Month-End Close Blocked: Stale Monthly Analysis (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
+          body: `Monthly Analysis capture timestamp (${ma.capturedAt}) precedes period settlement in America/Los_Angeles. Month left pending with zero database writes.`
+        }).catch(() => {});
+
+        return res.status(422).json({
+          success: false,
+          error: "MONTHLY_ANALYSIS_STALE",
+          capturedAt: ma.capturedAt,
+          targetYear,
+          targetMonth
+        });
+      }
+
+      const sourcePct = Number(ma.grossReturnPct);
+      if (Math.abs(resolvedGrossReturnPct - sourcePct) > 0.005) {
+        await alertDispatcher({
+          severity: "P0",
+          subject: `[4XTRACK] Month-End Close Blocked: Monthly Return Conflict (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
+          body: `Stored monthly_returns (${resolvedGrossReturnPct}%) conflicts with Myfxbook Monthly Analysis (${sourcePct}%). Stored row preserved; no database writes were made.`
+        }).catch(() => {});
+
+        return res.status(409).json({
+          success: false,
+          error: "MONTHLY_RETURN_SOURCE_CONFLICT",
+          storedGrossReturnPct: resolvedGrossReturnPct,
+          monthlyAnalysisGrossReturnPct: sourcePct,
+          targetYear,
+          targetMonth
+        });
+      }
+
+      resolvedGrossReturnPct = sourcePct;
+      monthlyAnalysisVerification = {
+        checked: true,
+        source: ma.source || "MYFXBOOK_MONTHLY_ANALYSIS",
+        grossReturnPct: sourcePct,
+        rawLabel: ma.rawLabel || null,
+        capturedAt: ma.capturedAt || null,
+        priorStoredGrossReturnPct: Number(retRow.gross_return_pct)
+      };
+    }
 
     // 3. Always run in-memory dry-run validation first to verify zero flags & get authoritative inputHash
     const previewOutcome = await executePeriodFinalizationWorkflow({
@@ -123,6 +218,7 @@ export default async function handler(req, res, deps = {}) {
       accountingDataLoader,
       yr: targetYear,
       m: targetMonth,
+      fundReturnPct: isReturnLocked ? null : resolvedGrossReturnPct,
       dryRun: true,
       finalizationEnabled: false,
       allowOpenReturn: !isReturnLocked,
@@ -154,17 +250,19 @@ export default async function handler(req, res, deps = {}) {
         mode: "SHADOW_PREVIEW_ONLY",
         targetYear,
         targetMonth,
+        monthlyAnalysisVerification,
+        resolvedGrossReturnPct,
         ...previewOutcome.payload
       });
     }
 
-    // 4. Freeze verified Myfxbook return if not yet locked
+    // 4. Freeze stored Admin -> Monthly Returns value if not yet locked
     if (!isReturnLocked) {
-      if (!freezeEnabled || !isQualifiedMyfxbookSource(retRow.source)) {
+      if (!freezeEnabled) {
         await alertDispatcher({
           severity: "P0",
-          subject: `[4XTRACK] Month-End Close Blocked: Unfrozen/Unverified Return (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
-          body: `Monthly return is unlocked and either return freeze is disabled or source "${retRow.source || ""}" is not a verified Myfxbook feed.`
+          subject: `[4XTRACK] Month-End Close Blocked: Return Freeze Disabled (${targetYear}-${String(targetMonth).padStart(2, "0")})`,
+          body: `Monthly return is unlocked and return freeze is disabled (ACCOUNTING_RETURN_FREEZE_ENABLED=false).`
         }).catch(() => {});
 
         return res.status(422).json({
@@ -176,20 +274,23 @@ export default async function handler(req, res, deps = {}) {
         });
       }
 
+      const freezePayload = {
+        gross_return_pct: resolvedGrossReturnPct,
+        locked: true,
+        source: retRow.source || "ADMIN_MONTHLY_RETURNS",
+        last_updated: new Date().toISOString(),
+        notes: retRow.notes || `Auto-locked by month-end cron using Admin Monthly Returns (${resolvedGrossReturnPct}%)`
+      };
+
       const { error: freezeErr } = await db
         .from("monthly_returns")
-        .update({
-          locked: true,
-          source: "MYFXBOOK_COMPLETED_MONTH",
-          last_updated: new Date().toISOString(),
-          notes: `Auto-frozen by month-end cron at ${new Date().toISOString()}`
-        })
+        .update(freezePayload)
         .eq("year", targetYear)
         .eq("month_number", targetMonth);
       if (freezeErr) throw freezeErr;
     }
 
-    // 5. Execute live atomic finalization + rollover
+    // 5. Execute live atomic finalization + rollover (reads frozen monthly_returns row so returnStatus is FINAL_RETURN_CAPTURED)
     const inputHash = previewOutcome.payload?.manifest?.inputHash || null;
     const liveOutcome = await executePeriodFinalizationWorkflow({
       db,
@@ -226,6 +327,8 @@ export default async function handler(req, res, deps = {}) {
       mode: "AUTO_FINALIZED",
       targetYear,
       targetMonth,
+      monthlyAnalysisVerification,
+      resolvedGrossReturnPct,
       ...liveOutcome.payload
     });
   } catch (err) {

@@ -1,6 +1,7 @@
 import { verifyAdminSession } from "../../../lib/adminAuth.js";
 import { supabase, readSupabaseTable } from "../../../lib/supabase.js";
 import { hashPassword, isBcryptHash } from "../../../lib/password.js";
+import { normalizeBeneficiaries, parseStoredBeneficiaries } from "../../../lib/beneficiaries.js";
 import crypto from "node:crypto";
 
 export default async function handler(req, res) {
@@ -33,6 +34,7 @@ export default async function handler(req, res) {
           inv.account_id = invAccs[0].id;
         }
         inv.commissionRules = rules.filter(r => r.investor_id === inv.id);
+        inv.beneficiaries = parseStoredBeneficiaries(inv.beneficiaries);
       });
       
       return res.status(200).json({ investors });
@@ -62,6 +64,17 @@ export default async function handler(req, res) {
         });
       }
 
+      let benResult = null;
+      if (body.beneficiaries !== undefined) {
+        benResult = normalizeBeneficiaries(body.beneficiaries);
+        if (!benResult.ok) {
+          return res.status(400).json({
+            error: benResult.error,
+            code: "INVALID_BENEFICIARIES"
+          });
+        }
+      }
+
       const rawPwd = body.tempPassword !== undefined ? body.tempPassword : body.password;
       const cleanPwd = String(rawPwd || "").trim();
       const hashedPwd = cleanPwd ? (isBcryptHash(cleanPwd) ? cleanPwd : hashPassword(cleanPwd)) : "";
@@ -79,6 +92,7 @@ export default async function handler(req, res) {
         start_date: body.startDate || new Date().toISOString().split('T')[0],
         role: body.role || "Investor",
         show_fund_performance: body.showFundPerformance === true || body.showFundPerformance === "true" || body.show_fund_performance === true,
+        ...(benResult ? { beneficiaries: benResult.beneficiaries } : {}),
         notes: body.notes || ""
       };
 
@@ -91,6 +105,9 @@ export default async function handler(req, res) {
       }
       if (invError && invError.message && invError.message.includes("Could not find the '")) {
         const colMatch = invError.message.match(/Could not find the '([^']+)' column/);
+        if (colMatch && colMatch[1] === "beneficiaries" && benResult && benResult.beneficiaries.length > 0) {
+          throw new Error("SCHEMA_COLUMN_MISSING: Column public.investors.beneficiaries does not exist. Apply 20261206010000_add_investors_beneficiaries.sql before saving beneficiaries.");
+        }
         if (colMatch && colMatch[1]) {
           delete investorPayload[colMatch[1]];
           const retryRes = await supabase.from("investors").insert([investorPayload]).select();
@@ -100,16 +117,18 @@ export default async function handler(req, res) {
       }
       if (invError) throw invError;
 
-      // Optionally create an account row if starting data is provided
+      // Optionally create an account row and initial opening deposit if starting data is provided
       let accData = null;
+      let initDepData = null;
       const accId = body.accountId || body.portalUsername || newId;
       if (body.startingCapital !== undefined && body.startingCapital !== "") {
+        const startCapNum = Number(body.startingCapital || 0);
         const accPayload = {
           id: accId,
           investor_id: newId,
           name: body.name || [body.firstName, body.lastName].filter(Boolean).join(" ") || "Main Account",
-          starting_capital: Number(body.startingCapital || 0),
-          total_cash_in: Number(body.totalCashIn !== undefined ? body.totalCashIn : (body.startingCapital || 0)),
+          starting_capital: startCapNum,
+          total_cash_in: Number(body.totalCashIn !== undefined ? body.totalCashIn : startCapNum),
           open_date: investorPayload.start_date,
           status: "Active",
           is_commission: body.isCommission === true || body.isCommission === "true",
@@ -120,11 +139,40 @@ export default async function handler(req, res) {
         if (aError) {
           console.error("Failed to create investor account:", aError.message);
         } else {
-           accData = aData;
+          accData = aData;
+          if (accData && accData[0] && Number.isFinite(startCapNum) && startCapNum > 0) {
+            const initialDepositPayload = {
+              id: `dep_init_${crypto.randomBytes(4).toString("hex")}`,
+              investor_id: newId,
+              account_id: accId,
+              amount: startCapNum,
+              date: investorPayload.start_date,
+              effective_accounting_date: investorPayload.start_date,
+              type: "Initial Deposit",
+              status: "confirmed",
+              accounting_treatment: "HISTORICAL_PROVENANCE",
+              idempotency_key: `initial_open_${String(accId).toLowerCase()}_${investorPayload.start_date}`,
+              created_by: session.adminId || "admin_user",
+              notes: "Initial opening deposit recorded on investor creation"
+            };
+            const { data: dData, error: dError } = await supabase.from("deposits").insert([initialDepositPayload]).select();
+            if (dError) {
+              if (dError.code !== "23505") {
+                console.error("Failed to create initial opening deposit:", dError.message);
+              }
+            } else {
+              initDepData = dData;
+            }
+          }
         }
       }
 
-      return res.status(200).json({ success: true, investor: invData[0], account: accData ? accData[0] : null });
+      return res.status(200).json({
+        success: true,
+        investor: invData[0],
+        account: accData ? accData[0] : null,
+        initialDeposit: initDepData ? initDepData[0] : null
+      });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

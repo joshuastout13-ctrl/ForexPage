@@ -316,6 +316,37 @@
       font-style: italic;
     }
 
+    .year-tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .year-tab-btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+      color: var(--muted, #94a3b8);
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .year-tab-btn:hover {
+      color: var(--text, #f8fafc);
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .year-tab-btn.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+
     /* Inputs & Buttons */
     input {
       width: 100%;
@@ -798,20 +829,22 @@
             </div>
           </div>
 
+          <div id="yearTabsBar" class="year-tabs-bar hidden" role="tablist" aria-label="Accounting Year"></div>
+
           <div class="card">
-            <h2 style="margin-bottom:20px;">Historical Monthly Returns</h2>
+            <h2 id="monthlyReturnsHeading" style="margin-bottom:20px;">Historical Monthly Returns</h2>
             <div class="month-grid" id="monthGrid"></div>
           </div>
 
           <div class="card">
-            <h2 style="margin-bottom:24px;">Monthly Performance Growth</h2>
+            <h2 id="perfChartHeading" style="margin-bottom:24px;">Monthly Performance Growth</h2>
             <div class="chart-container" style="height:350px; position:relative; width:100%; max-width:100%;">
               <canvas id="performanceChart"></canvas>
             </div>
           </div>
 
           <div class="card">
-            <h2 style="margin-bottom:24px;">Monthly Balance Breakdown</h2>
+            <h2 id="breakdownHeading" style="margin-bottom:24px;">Monthly Balance Breakdown</h2>
             <div class="table-container">
               <table id="breakdownTable"></table>
             </div>
@@ -847,6 +880,18 @@
               <!-- Gross metrics injected here -->
             </div>
             <div id="liveMeta" class="muted" style="margin-top:20px; font-size:12px; text-align:center;"></div>
+          </div>
+
+          <!-- Designated Beneficiaries -->
+          <div class="card hidden" id="beneficiariesCard" style="margin-top:20px;">
+            <div class="flex-between" style="margin-bottom:16px;">
+              <h2 style="font-size:20px;">Beneficiaries</h2>
+              <div id="beneficiariesCountBadge" class="kicker" style="margin-bottom:0; font-size:11px; padding:4px 8px;"></div>
+            </div>
+            <p class="muted" style="font-size:12px; margin-top:-8px; margin-bottom:16px;">Designated account beneficiaries</p>
+            <div class="performance-list" id="beneficiariesList">
+              <!-- Beneficiaries injected here -->
+            </div>
           </div>
         </div>
       </div>
@@ -907,6 +952,15 @@
       if (n === null || n === undefined || isNaN(Number(n))) return "—";
       const v = Number(n || 0);
       return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
     }
 
     async function login() {
@@ -1002,7 +1056,8 @@
 
     async function logout() {
       await fetch("/api/logout", { method: "POST" });
-      cachedDashboardData = null;
+      cachedDashboardByYear = {};
+      selectedDashboardYear = null;
       showView("login");
       document.getElementById("statusText").textContent = "Signed out";
     }
@@ -1010,6 +1065,7 @@
     function renderSummary(data) {
       window.currentCommissionBreakdown = data.commissionBreakdown || [];
       window.currentDashboardSummary = data.summary || {};
+      window.currentDashboardSelectedYear = Number(data.selectedYear) || 2026;
 
       const summary = data.summary || {};
       const investor = data.investor || {};
@@ -1025,30 +1081,39 @@
       let perfSubvalue = null;
       let perfClass = "";
 
-      if (isComplete && summary.totalPerformancePct !== null && summary.totalPerformancePct !== undefined) {
-        perfValue = pct(summary.totalPerformancePct);
-        perfSubvalue = money(summary.totalPerformanceDollar);
-        perfClass = summary.totalPerformancePct >= 0 ? 'success' : 'warning';
+      const isTotalGainUnavailable = Boolean(summary.totalGainUnavailable);
+      const hasCumulativeTwr =
+        !isTotalGainUnavailable &&
+        summary.cumulativeTradingReturnTwrPct !== null &&
+        summary.cumulativeTradingReturnTwrPct !== undefined;
+
+      if (hasCumulativeTwr) {
+        perfValue = pct(summary.cumulativeTradingReturnTwrPct);
+        perfSubvalue = summary.cumulativeTwrScopeLabel
+          ? `<span style="font-size:11px; color:var(--muted);">${summary.cumulativeTwrScopeLabel}</span>`
+          : null;
+        perfClass = summary.cumulativeTradingReturnTwrPct >= 0 ? 'success' : 'warning';
       } else {
         perfValue = "—";
         perfSubvalue = null;
         perfClass = "";
       }
 
-      const isTotalGainUnavailable = Boolean(summary.totalGainUnavailable);
+      const tradingGainVal = summary.cumulativeTradingGainDollar ?? summary.totalGain ?? summary.total_gain;
       const totalGainDisplay = isTotalGainUnavailable
         ? renderUnavailableBadge(summary.totalGainStatusText)
-        : money(summary.totalGain ?? summary.total_gain);
-      const totalGainSubvalue = (!isTotalGainUnavailable && summary.totalGainScopeLabel)
-        ? `<span style="font-size:11px; color:var(--muted);">${summary.totalGainScopeLabel}</span>`
+        : money(tradingGainVal);
+      const gainScopeLabel = summary.cumulativeTwrScopeLabel || summary.totalGainScopeLabel;
+      const totalGainSubvalue = (!isTotalGainUnavailable && gainScopeLabel)
+        ? `<span style="font-size:11px; color:var(--muted);">${gainScopeLabel}</span>`
         : null;
 
       const metrics = [
         { label: "Current Balance", value: money(summary.currentBalance ?? summary.current_balance), icon: ICONS.balance, class: 'success' },
-        { label: "Total Gain YTD", value: totalGainDisplay, subvalue: totalGainSubvalue, icon: ICONS.gain, class: isTotalGainUnavailable ? 'warning' : 'success' },
+        { label: "Total Trading Gain", value: totalGainDisplay, subvalue: totalGainSubvalue, icon: ICONS.gain, class: isTotalGainUnavailable ? 'warning' : 'success' },
         { label: "Total Deposits", value: totalDepositsVal, subvalue: totalDepositsSubvalue, icon: ICONS.cashin },
         { 
-          label: "Total Performance", 
+          label: "Cumulative Trading Return (TWR)", 
           value: perfValue, 
           subvalue: perfSubvalue,
           icon: ICONS.performance,
@@ -1085,9 +1150,11 @@
 
         // October display: remove capitalization explanation, do not add replacement explanatory text, warnings, disclaimers, or labels
         const monthCommSubvalue = null;
-        const ytdCommScope = (earnedMonthName && capMonthName)
-          ? `Jan–${earnedMonthName} 2026 earned`
-          : (earnedMonthName ? `Jan–${earnedMonthName} 2026 earned` : null);
+        const selectedYear = Number(data.selectedYear) || 2026;
+        const ytdCompletedMonths = Number(summary.commissionsYtdCompletedMonthsCount ?? 0);
+        const ytdCommScope = (ytdCompletedMonths > 0 && earnedMonthName)
+          ? `Jan–${earnedMonthName} ${selectedYear} earned`
+          : null;
         const ytdCommSubvalue = ytdCommScope
           ? `<span style="font-size:11px; color:var(--muted); display:block; font-weight:600;">${ytdCommScope}</span>`
           : null;
@@ -1129,10 +1196,13 @@
       const capMonthName = (summary.commissionsCapitalizedMonthName && summary.commissionsCapitalizedMonthName !== 'N/A')
         ? summary.commissionsCapitalizedMonthName
         : null;
-      const earnedMonthLabel = earnedMonthName ? `${earnedMonthName} 2026` : "Latest Completed Month";
-      const activityMonthLabel = capMonthName ? `${capMonthName} 2026` : earnedMonthLabel;
+      const selectedYear = Number(window.currentDashboardSelectedYear) || 2026;
+      const earnedYear = summary.commissionsEarnedMonthYear || selectedYear;
+      const capYear = summary.commissionsCapitalizedMonthYear || selectedYear;
+      const earnedMonthLabel = earnedMonthName ? `${earnedMonthName} ${earnedYear}` : "Latest Completed Month";
+      const activityMonthLabel = capMonthName ? `${capMonthName} ${capYear}` : earnedMonthLabel;
       const attributionLabel = summary.bookedCommissionsAttributionLabel ||
-        ((earnedMonthName && capMonthName) ? `${earnedMonthName} 2026 commission — capitalized in ${capMonthName}` : earnedMonthLabel);
+        ((earnedMonthName && capMonthName) ? `${earnedMonthName} ${earnedYear} commission — capitalized in ${capMonthName}` : earnedMonthLabel);
       const table = document.getElementById("commissionTable");
       
       const head = `
@@ -1160,7 +1230,7 @@
               </span>
             </th>
             <th style="text-align:right;">${activityMonthLabel} (Booked)</th>
-            <th style="text-align:right;">2026 Booked YTD</th>
+            <th style="text-align:right;">${selectedYear} Booked YTD</th>
           </tr>
         </thead>
       `;
@@ -1336,6 +1406,49 @@
       }
     }
 
+    function renderBeneficiaries(data) {
+      const card = document.getElementById("beneficiariesCard");
+      const list = document.getElementById("beneficiariesList");
+      const badge = document.getElementById("beneficiariesCountBadge");
+      if (!card || !list) return;
+
+      const beneficiaries = Array.isArray(data?.investor?.beneficiaries)
+        ? data.investor.beneficiaries.filter(b => b && String(b.name || "").trim())
+        : [];
+
+      if (beneficiaries.length === 0) {
+        card.classList.add("hidden");
+        list.innerHTML = "";
+        if (badge) badge.textContent = "";
+        return;
+      }
+
+      card.classList.remove("hidden");
+      if (badge) {
+        badge.textContent = beneficiaries.length === 1 ? "1 Beneficiary" : `${beneficiaries.length} Beneficiaries`;
+      }
+
+      list.innerHTML = beneficiaries.map(b => {
+        const nameHtml = escapeHtml(String(b.name || "").trim());
+        const rel = String(b.relationship || "").trim();
+        const relHtml = rel ? `<div style="font-size:11px; color:var(--muted); margin-top:2px;">${escapeHtml(rel)}</div>` : "";
+        const rawShare = b.share_pct ?? b.sharePct;
+        const shareNum = (rawShare !== null && rawShare !== undefined && rawShare !== "") ? Number(rawShare) : null;
+        const shareHtml = (shareNum !== null && Number.isFinite(shareNum) && shareNum > 0)
+          ? `<div class="change"><div class="pct" style="color:var(--text);">${Number.isInteger(shareNum) ? shareNum : Number(shareNum.toFixed(2))}%</div></div>`
+          : "";
+        return `
+          <div class="perf-item" style="padding:12px 16px;">
+            <div class="info">
+              <div class="label" style="color:var(--text); font-weight:600;">${nameHtml}</div>
+              ${relHtml}
+            </div>
+            ${shareHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
     function renderMonths(monthlyHistory) {
       document.getElementById("monthGrid").innerHTML = monthlyHistory.map((m) => `
         <div class="month-box">
@@ -1382,6 +1495,13 @@
                 : 'Commission Added';
               activityHtml += `<div class="green">+${money(commAdded)} ${commLabel}${r.isProjection ? ' (Projected)' : ''}</div>`;
             }
+          }
+        } else if (idx === 0 && r.priorYearCapitalizedCommission) {
+          const pyc = r.priorYearCapitalizedCommission;
+          if (pyc.isUnverified) {
+            activityHtml += `<div class="safeguard-unavailable" style="font-size:11px; color:var(--muted);">${pyc.month} Commission: Pending Verification</div>`;
+          } else if (Number(pyc.amount) > 0) {
+            activityHtml += `<div class="green">+${money(pyc.amount)} ${pyc.month} ${pyc.year} commission — capitalized in ${r.month}</div>`;
           }
         }
         if (r.recurringDraw > 0) activityHtml += `<div class="red">-${money(r.recurringDraw)} Draw</div>`;
@@ -1432,8 +1552,8 @@
       document.getElementById("breakdownTable").innerHTML = head + `<tbody>${body}</tbody>`;
     }
 
-    let cachedDashboardData = null;
-    let cachedAt = 0;
+    let cachedDashboardByYear = {};
+    let selectedDashboardYear = null;
 
     // ── Centralized view visibility ──────────────────────────
     // Guarantees exactly one application state is visible at all times.
@@ -1459,7 +1579,7 @@
     }
 
     function showErrorState(message) {
-      cachedDashboardData = null;
+      cachedDashboardByYear = {};
       showView("error");
       const msgEl = document.getElementById("errorMessage");
       if (msgEl) {
@@ -1478,18 +1598,63 @@
     });
 
     // ── Dashboard loader with safe state transitions ─────────
-    async function loadDashboard(forceRefresh = false) {
+    function renderYearTabs(data) {
+      const bar = document.getElementById("yearTabsBar");
+      const activeYear = Number(data?.selectedYear) || 2026;
+      const years = Array.isArray(data?.availableYears) && data.availableYears.length
+        ? data.availableYears.map(Number).filter(Number.isInteger)
+        : [activeYear];
+
+      const mrHead = document.getElementById("monthlyReturnsHeading");
+      const pcHead = document.getElementById("perfChartHeading");
+      const bdHead = document.getElementById("breakdownHeading");
+      if (mrHead) mrHead.textContent = `Historical Monthly Returns (${activeYear})`;
+      if (pcHead) pcHead.textContent = `Monthly Performance Growth (${activeYear})`;
+      if (bdHead) bdHead.textContent = `Monthly Balance Breakdown (${activeYear})`;
+
+      if (!bar) return;
+      if (years.length <= 1) {
+        bar.classList.add("hidden");
+        bar.innerHTML = "";
+        return;
+      }
+
+      bar.innerHTML = years
+        .map((yr) => {
+          const isActive = yr === activeYear;
+          return `<button type="button" class="year-tab-btn${isActive ? " active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-year="${yr}">${yr}</button>`;
+        })
+        .join("");
+      bar.classList.remove("hidden");
+    }
+
+    function selectDashboardYear(yr) {
+      const target = Number(yr);
+      if (!Number.isInteger(target)) return;
+      if (target === selectedDashboardYear && cachedDashboardByYear[String(target)]) return;
+      loadDashboard(false, target);
+    }
+
+    async function loadDashboard(forceRefresh = false, requestedYear = null) {
       const now = Date.now();
       let data = null;
+      if (requestedYear !== null && requestedYear !== undefined) {
+        selectedDashboardYear = Number(requestedYear);
+      }
+      const cacheKey = selectedDashboardYear ? String(selectedDashboardYear) : "default";
 
       try {
-        if (!forceRefresh && cachedDashboardData && (now - cachedAt < 60000)) {
-          data = cachedDashboardData;
+        const cachedEntry = cachedDashboardByYear[cacheKey];
+        if (!forceRefresh && cachedEntry && (now - cachedEntry.cachedAt < 60000)) {
+          data = cachedEntry.data;
         } else {
-          const res = await fetch("/api/me", { cache: "no-store", headers: { "Cache-Control": "no-cache" } });
+          const url = selectedDashboardYear
+            ? `/api/me?year=${encodeURIComponent(selectedDashboardYear)}`
+            : "/api/me";
+          const res = await fetch(url, { cache: "no-store", headers: { "Cache-Control": "no-cache" } });
 
           if (res.status === 401 || res.status === 404) {
-            cachedDashboardData = null;
+            cachedDashboardByYear = {};
             showView("login");
             return;
           }
@@ -1509,13 +1674,19 @@
           }
 
           if (data.forcePasswordChange) {
-            cachedDashboardData = null;
+            cachedDashboardByYear = {};
             showView("changePassword");
             return;
           }
 
-          cachedDashboardData = data;
-          cachedAt = now;
+          const resolvedYear = data.selectedYear ? String(data.selectedYear) : cacheKey;
+          if (data.selectedYear) {
+            selectedDashboardYear = Number(data.selectedYear);
+          }
+          cachedDashboardByYear[resolvedYear] = { data, cachedAt: now };
+          if (!selectedDashboardYear || cacheKey === "default") {
+            cachedDashboardByYear["default"] = { data, cachedAt: now };
+          }
         }
 
         // Validate payload keys defensively
@@ -1542,6 +1713,8 @@
 
         renderSummary(data);
         renderLive(data);
+        renderBeneficiaries(data);
+        renderYearTabs(data);
         renderMonths(data.monthlyHistory);
         renderChart(data);
 
@@ -1627,7 +1800,13 @@
     document.getElementById("loginBtn")?.addEventListener("click", login);
     document.getElementById("changePassBtn")?.addEventListener("click", changePassword);
     document.getElementById("logoutBtn")?.addEventListener("click", logout);
-    document.getElementById("retryBtn")?.addEventListener("click", () => loadDashboard(true));
+    document.getElementById("yearTabsBar")?.addEventListener("click", (e) => {
+      const btn = e.target.closest(".year-tab-btn");
+      if (!btn) return;
+      const yr = Number(btn.getAttribute("data-year"));
+      if (Number.isInteger(yr)) selectDashboardYear(yr);
+    });
+    document.getElementById("retryBtn")?.addEventListener("click", () => loadDashboard(true, selectedDashboardYear));
     document.getElementById("errorLogoutBtn")?.addEventListener("click", logout);
     
     document.getElementById("summaryGrid")?.addEventListener("click", (e) => {

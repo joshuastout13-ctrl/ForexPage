@@ -17,7 +17,18 @@ export default async function handler(req, res) {
       return;
     }
 
-    const data = await buildInvestorDashboard(session.investorId);
+    const rawYear = req.query?.year;
+    let dashboardOptions = {};
+    if (rawYear !== undefined && rawYear !== null && String(rawYear).trim() !== "") {
+      const parsedYear = Number(rawYear);
+      if (!Number.isInteger(parsedYear) || parsedYear < 2020 || parsedYear > 2100) {
+        res.status(400).json({ error: "Invalid year parameter" });
+        return;
+      }
+      dashboardOptions = { year: parsedYear };
+    }
+
+    const data = await buildInvestorDashboard(session.investorId, null, dashboardOptions);
 
     if (data.investor && (data.investor.force_password_change || data.investor.forcePasswordChange)) {
       res.status(200).json({ forcePasswordChange: true });
